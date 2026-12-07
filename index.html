@@ -6252,7 +6252,7 @@
             const [editingCategory, setEditingCategory] = useState(null);
             const [editingPolicies, setEditingPolicies] = useState([]);
             const [isSaving, setIsSaving] = useState(false);
-            const [policyToAdd, setPolicyToAdd] = useState("");
+            const [policySearch, setPolicySearch] = useState("");
             const showToast = useToast();
 
             // Plan restoration from logs state
@@ -6580,7 +6580,12 @@
             };
 
             const allSettingsPolicies = useMemo(() => {
-                return data.settings.filter(s => s.Type === "Policy").map(p => p.Value);
+                return Array.from(new Set(
+                    (data.settings || [])
+                        .filter(s => s.Type === "Policy" && s.Value)
+                        .map(p => String(p.Value).trim())
+                        .filter(Boolean)
+                ));
             }, [data.settings]);
 
             const visitDays = useMemo(() => getVisitDaysFromSettings(data?.settings), [data?.settings]);
@@ -6743,7 +6748,17 @@
                     return { original: p, base, days, dates };
                 });
                 setEditingPolicies(parsed);
-                setPolicyToAdd("");
+                setPolicySearch("");
+            };
+
+            const toggleEditingPolicy = (policyName) => {
+                setEditingPolicies(prev => {
+                    const exists = prev.some(ep => ep.base === policyName);
+                    if (exists) {
+                        return prev.filter(ep => ep.base !== policyName);
+                    }
+                    return [...prev, { original: policyName, base: policyName, days: 0, dates: [] }];
+                });
             };
 
             return (
@@ -6859,15 +6874,121 @@
                                         /* Interactive Edit Interface */
                                         <div className="space-y-4 animate-in fade-in duration-200">
                                             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-indigo-600 border-b pb-2">
-                                                <span>تعديل مواضيع الخطة والمدة التدريبية:</span>
+                                                <span>اختيار سياسات الخطة والمدة التدريبية:</span>
                                                 {isVisitDaysRestricted && (
                                                     <span className="text-[11px] font-bold text-sky-700 bg-sky-50 border border-sky-200/80 px-2.5 py-0.5 rounded-lg tabular-nums">
                                                         أيام التدريب: {visitDays.map(d => ARABIC_WEEKDAY_MAP[d]).join('، ')} ({allowedMonthDates.length} أيام)
                                                     </span>
                                                 )}
                                             </div>
-                                            
-                                            <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
+
+                                            {/* Checkbox Policy Selector */}
+                                            {(() => {
+                                                const normalizedQuery = policySearch.trim().toLowerCase();
+                                                const visiblePolicies = normalizedQuery
+                                                    ? allSettingsPolicies.filter(name => name.toLowerCase().includes(normalizedQuery))
+                                                    : allSettingsPolicies;
+                                                const selectedBaseSet = new Set(editingPolicies.map(ep => ep.base));
+                                                const allVisibleSelected = visiblePolicies.length > 0 && visiblePolicies.every(name => selectedBaseSet.has(name));
+
+                                                return (
+                                                    <div className="bg-slate-50/90 border border-slate-200/80 rounded-xl p-3 space-y-2.5">
+                                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                                            <div className="flex items-center gap-2">
+                                                                <span className="text-xs font-bold text-slate-700">قائمة السياسات</span>
+                                                                <span className="text-[11px] font-bold text-sky-700 bg-sky-100/80 px-2 py-0.5 rounded-md tabular-nums">
+                                                                    المحدد: {editingPolicies.length} / {allSettingsPolicies.length}
+                                                                </span>
+                                                            </div>
+                                                            {allSettingsPolicies.length > 0 && (
+                                                                <div className="flex items-center gap-1.5">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            if (allVisibleSelected) {
+                                                                                const visSet = new Set(visiblePolicies);
+                                                                                setEditingPolicies(prev => prev.filter(ep => !visSet.has(ep.base)));
+                                                                            } else {
+                                                                                setEditingPolicies(prev => {
+                                                                                    const existing = new Set(prev.map(ep => ep.base));
+                                                                                    const additions = visiblePolicies
+                                                                                        .filter(name => !existing.has(name))
+                                                                                        .map(name => ({ original: name, base: name, days: 0, dates: [] }));
+                                                                                    return [...prev, ...additions];
+                                                                                });
+                                                                            }
+                                                                        }}
+                                                                        className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white border border-sky-200 text-sky-700 hover:bg-sky-50 transition-colors cursor-pointer"
+                                                                    >
+                                                                        {allVisibleSelected ? "إلغاء تحديد الكل" : "تحديد الكل"}
+                                                                    </button>
+                                                                    {editingPolicies.length > 0 && !allVisibleSelected && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => setEditingPolicies([])}
+                                                                            className="text-[11px] font-bold px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-500 hover:text-red-600 hover:border-red-200 transition-colors cursor-pointer"
+                                                                        >
+                                                                            مسح الكل
+                                                                        </button>
+                                                                    )}
+                                                                </div>
+                                                            )}
+                                                        </div>
+
+                                                        {allSettingsPolicies.length > 5 && (
+                                                            <input
+                                                                type="text"
+                                                                value={policySearch}
+                                                                onChange={e => setPolicySearch(e.target.value)}
+                                                                placeholder="ابحث عن سياسة..."
+                                                                className="input-base text-xs py-1.5 px-3 bg-white"
+                                                            />
+                                                        )}
+
+                                                        {allSettingsPolicies.length === 0 ? (
+                                                            <div className="text-center py-3 text-slate-400 text-xs">
+                                                                لا توجد سياسات مضافة في الإعدادات بعد.
+                                                            </div>
+                                                        ) : visiblePolicies.length === 0 ? (
+                                                            <div className="text-center py-3 text-slate-400 text-xs">
+                                                                لا توجد نتائج مطابقة للبحث.
+                                                            </div>
+                                                        ) : (
+                                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-52 overflow-y-auto pr-0.5">
+                                                                {visiblePolicies.map(name => {
+                                                                    const isChecked = selectedBaseSet.has(name);
+                                                                    return (
+                                                                        <label
+                                                                            key={name}
+                                                                            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs font-bold cursor-pointer select-none transition-all ${
+                                                                                isChecked
+                                                                                    ? 'bg-sky-50 border-sky-300 text-sky-900 shadow-sm'
+                                                                                    : 'bg-white border-slate-200/80 text-slate-700 hover:border-sky-200 hover:bg-sky-50/30'
+                                                                            }`}
+                                                                        >
+                                                                            <input
+                                                                                type="checkbox"
+                                                                                checked={isChecked}
+                                                                                onChange={() => toggleEditingPolicy(name)}
+                                                                                className="w-4 h-4 rounded accent-sky-600 cursor-pointer shrink-0"
+                                                                            />
+                                                                            <span className="leading-snug">{name}</span>
+                                                                        </label>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })()}
+
+                                            {/* Selected Policies Duration & Dates Configuration */}
+                                            {editingPolicies.length > 0 && (
+                                                <div className="text-[11px] font-bold text-slate-500 pt-1">
+                                                    تحديد المدة والتواريخ للسياسات المختارة ({editingPolicies.length}):
+                                                </div>
+                                            )}
+                                            <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
                                                 {editingPolicies.map((p, idx) => {
                                                     const { base, days, dates = [] } = p;
                                                     return (
@@ -7033,39 +7154,10 @@
                                                     );
                                                 })}
                                                 {editingPolicies.length === 0 && (
-                                                    <div className="text-center py-4 text-slate-400 italic text-xs">
-                                                        الخطة خالية، يرجى إضافة سياسات أدناه.
+                                                    <div className="text-center py-3 text-slate-400 italic text-xs">
+                                                        يرجى تحديد سياسة واحدة على الأقل من مربعات الاختيار أعلاه.
                                                     </div>
                                                 )}
-                                            </div>
-
-                                            {/* Add Policy Inline Selector */}
-                                            <div className="pt-3 border-t border-slate-100 flex gap-2">
-                                                <select 
-                                                    value={policyToAdd} 
-                                                    onChange={e => setPolicyToAdd(e.target.value)} 
-                                                    className="input-base text-xs font-bold cursor-pointer flex-1 py-1.5"
-                                                >
-                                                    <option value="">-- اختر سياسة لإضافتها --</option>
-                                                    {allSettingsPolicies
-                                                        .filter(name => !editingPolicies.some(ep => ep.base === name))
-                                                        .map(name => (
-                                                            <option key={name} value={name}>{name}</option>
-                                                        ))
-                                                    }
-                                                </select>
-                                                <button 
-                                                    type="button"
-                                                    onClick={() => {
-                                                        if (!policyToAdd) return;
-                                                        setEditingPolicies(prev => [...prev, { original: policyToAdd, base: policyToAdd, days: 0, dates: [] }]);
-                                                        setPolicyToAdd("");
-                                                    }}
-                                                    disabled={!policyToAdd}
-                                                    className="btn-primary py-1.5 px-4 text-xs font-bold shrink-0 disabled:opacity-50"
-                                                >
-                                                    إضافة
-                                                </button>
                                             </div>
 
                                             {/* Action Buttons */}
@@ -7133,6 +7225,15 @@
                                                 <div className="text-slate-400 italic text-xs lg:text-sm py-4 w-full text-center bg-slate-50 rounded-xl border border-dashed border-slate-200 flex flex-col items-center justify-center gap-2">
                                                     <span>لا توجد خطة معتمدة لهذا الشهر</span>
                                                     <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => startEditing(cat, "")}
+                                                            className="text-indigo-700 hover:text-indigo-900 underline decoration-indigo-300 hover:decoration-indigo-600 transition-all cursor-pointer flex items-center gap-1"
+                                                        >
+                                                            <Icons.Check />
+                                                            <span>اختيار السياسات</span>
+                                                        </button>
+                                                        <span className="text-slate-300">|</span>
                                                         <button
                                                             type="button"
                                                             onClick={() => {
