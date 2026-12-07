@@ -892,7 +892,7 @@
             return result;
         };
 
-        const snapDateToNearestVisitDay = (dateStr, visitDays = []) => {
+        const snapDateToNearestVisitDay = (dateStr, visitDays = [], excludeDatesSet = null) => {
             const parsed = parseYmdSafe(dateStr);
             if (!parsed) return dateStr;
             if (!Array.isArray(visitDays) || visitDays.length === 0 || visitDays.length >= 7) {
@@ -900,7 +900,7 @@
             }
             const { year, month, day, clean } = parsed;
             const currentDow = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
-            if (visitDays.includes(currentDow)) return clean;
+            if (visitDays.includes(currentDow) && (!excludeDatesSet || !excludeDatesSet.has(clean))) return clean;
 
             const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
             let bestDay = null;
@@ -908,10 +908,23 @@
             for (let d = 1; d <= daysInMonth; d++) {
                 const dow = new Date(Date.UTC(year, month - 1, d)).getUTCDay();
                 if (!visitDays.includes(dow)) continue;
+                const candidate = formatYmdSafe(year, month, d);
+                if (excludeDatesSet && excludeDatesSet.has(candidate)) continue;
                 const diff = Math.abs(d - day);
                 if (diff < bestDiff) {
                     bestDiff = diff;
                     bestDay = d;
+                }
+            }
+            if (bestDay === null) {
+                for (let d = 1; d <= daysInMonth; d++) {
+                    const dow = new Date(Date.UTC(year, month - 1, d)).getUTCDay();
+                    if (!visitDays.includes(dow)) continue;
+                    const diff = Math.abs(d - day);
+                    if (diff < bestDiff) {
+                        bestDiff = diff;
+                        bestDay = d;
+                    }
                 }
             }
             return bestDay !== null ? formatYmdSafe(year, month, bestDay) : clean;
@@ -6577,6 +6590,151 @@
                 [selectedYear, selectedMonth, visitDays]
             );
 
+            // --- Copy Month Plan Modal State & Logic ---
+            const [showCopyMonthModal, setShowCopyMonthModal] = useState(false);
+            const [copySourceYear, setCopySourceYear] = useState(selectedYear);
+            const [copySourceMonth, setCopySourceMonth] = useState(selectedMonth);
+            const [copyTargetYear, setCopyTargetYear] = useState(selectedMonth === 12 ? selectedYear + 1 : selectedYear);
+            const [copyTargetMonth, setCopyTargetMonth] = useState(selectedMonth === 12 ? 1 : selectedMonth + 1);
+            const [copyCategoryFilter, setCopyCategoryFilter] = useState("الكل");
+            const [copyMode, setCopyMode] = useState("merge"); // 'merge' | 'replace'
+            const [copyDateMode, setCopyDateMode] = useState("shift"); // 'shift' | 'clear'
+            const [isCopyingMonth, setIsCopyingMonth] = useState(false);
+
+            const openCopyMonthModal = (preset = {}) => {
+                const defaultSrcY = preset.sourceYear ?? selectedYear;
+                const defaultSrcM = preset.sourceMonth ?? selectedMonth;
+                const nextM = defaultSrcM === 12 ? 1 : defaultSrcM + 1;
+                const nextY = defaultSrcM === 12 ? defaultSrcY + 1 : defaultSrcY;
+                setCopySourceYear(defaultSrcY);
+                setCopySourceMonth(defaultSrcM);
+                setCopyTargetYear(preset.targetYear ?? nextY);
+                setCopyTargetMonth(preset.targetMonth ?? nextM);
+                setCopyCategoryFilter(preset.category ?? selectedCategory ?? "الكل");
+                setCopyMode("merge");
+                setCopyDateMode("shift");
+                setShowCopyMonthModal(true);
+            };
+
+            const copyMonthPreview = useMemo(() => {
+                const sameMonth = (parseInt(copySourceYear, 10) === parseInt(copyTargetYear, 10)) &&
+                                  (parseInt(copySourceMonth, 10) === parseInt(copyTargetMonth, 10));
+                const targetCats = copyCategoryFilter === "الكل" ? (data.categories || []) : [copyCategoryFilter];
+                const daysInTargetMonth = new Date(Date.UTC(parseInt(copyTargetYear, 10), parseInt(copyTargetMonth, 10), 0)).getUTCDate();
+
+                const transformPolicyForTarget = (rawPolicy) => {
+                    const { base, days, dates } = parsePolicyDaysAndDates(rawPolicy);
+                    if (!base) return "";
+                    if (days === 0) return base;
+                    if (copyDateMode === 'clear' || !dates || dates.length === 0) {
+                        return formatPolicyNameAndDates(base, days, []);
+                    }
+                    const usedDates = new Set();
+                    const shiftedDates = dates.map(d => {
+                        const parsed = parseYmdSafe(d);
+                        if (!parsed) return "";
+                        const clampedDay = Math.min(parsed.day, daysInTargetMonth);
+                        let candidate = formatYmdSafe(parseInt(copyTargetYear, 10), parseInt(copyTargetMonth, 10), clampedDay);
+                        if (isVisitDaysRestricted) {
+                            candidate = snapDateToNearestVisitDay(candidate, visitDays, dates.length > 1 ? usedDates : null);
+                        } else if (dates.length > 1 && usedDates.has(candidate)) {
+                            const altDay = clampedDay < daysInTargetMonth ? clampedDay + 1 : Math.max(1, clampedDay - 1);
+                            candidate = formatYmdSafe(parseInt(copyTargetYear, 10), parseInt(copyTargetMonth, 10), altDay);
+                        }
+                        usedDates.add(candidate);
+                        return candidate;
+                    }).filter(Boolean).sort((a, b) => a.localeCompare(b));
+                    return formatPolicyNameAndDates(base, days, shiftedDates);
+                };
+
+                const items = [];
+                let totalPoliciesCount = 0;
+
+                targetCats.forEach(cat => {
+                    const sourcePlan = getPlanItem(data.plan, copySourceMonth, cat, copySourceYear);
+                    if (!sourcePlan || !sourcePlan.Policies) return;
+                    const sourcePolicies = splitPolicies(sourcePlan.Policies);
+                    if (sourcePolicies.length === 0) return;
+
+                    const transformedSourcePolicies = sourcePolicies
+                        .map(transformPolicyForTarget)
+                        .filter(Boolean);
+
+                    let finalPolicies = transformedSourcePolicies;
+                    let existingTargetCount = 0;
+
+                    if (copyMode === 'merge') {
+                        const targetPlan = getPlanItem(data.plan, copyTargetMonth, cat, copyTargetYear);
+                        const existingTargetPolicies = targetPlan && targetPlan.Policies ? splitPolicies(targetPlan.Policies) : [];
+                        existingTargetCount = existingTargetPolicies.length;
+                        const combinedMap = new Map();
+                        existingTargetPolicies.forEach(ep => {
+                            const { base } = parsePolicyDaysAndDates(ep);
+                            if (base) combinedMap.set(base, ep);
+                        });
+                        transformedSourcePolicies.forEach(sp => {
+                            const { base } = parsePolicyDaysAndDates(sp);
+                            if (base && !combinedMap.has(base)) {
+                                combinedMap.set(base, sp);
+                            }
+                        });
+                        finalPolicies = Array.from(combinedMap.values());
+                    }
+
+                    totalPoliciesCount += transformedSourcePolicies.length;
+                    items.push({
+                        year: parseInt(copyTargetYear, 10),
+                        month: parseInt(copyTargetMonth, 10),
+                        category: cat,
+                        policies: finalPolicies,
+                        copiedCount: transformedSourcePolicies.length,
+                        existingTargetCount
+                    });
+                });
+
+                return {
+                    sameMonth,
+                    items,
+                    totalPoliciesCount
+                };
+            }, [data.plan, data.categories, copySourceYear, copySourceMonth, copyTargetYear, copyTargetMonth, copyCategoryFilter, copyMode, copyDateMode, isVisitDaysRestricted, visitDays]);
+
+            const handleExecuteCopyMonth = async () => {
+                if (copyMonthPreview.sameMonth) {
+                    return showToast("يرجى اختيار شهر هدف مختلف عن الشهر المصدر", "error");
+                }
+                if (copyMonthPreview.items.length === 0) {
+                    return showToast("لا توجد خطة مسجلة في الشهر المصدر لنسخها", "error");
+                }
+                setIsCopyingMonth(true);
+                try {
+                    const batchPayload = copyMonthPreview.items.map(it => ({
+                        year: it.year,
+                        month: it.month,
+                        category: it.category,
+                        policies: it.policies
+                    }));
+                    let res;
+                    try {
+                        res = await runServer('savePlanBatch', batchPayload);
+                    } catch (batchErr) {
+                        for (const item of batchPayload) {
+                            await runServer('savePlan', item);
+                        }
+                        res = await runServer('getAllData');
+                    }
+                    refreshData(res);
+                    setSelectedYear(parseInt(copyTargetYear, 10));
+                    setSelectedMonth(parseInt(copyTargetMonth, 10));
+                    setShowCopyMonthModal(false);
+                    showToast(`تم نسخ الخطة من ${ARABIC_MONTHS[copySourceMonth - 1]} ${copySourceYear} إلى ${ARABIC_MONTHS[copyTargetMonth - 1]} ${copyTargetYear} بنجاح (${batchPayload.length} فئة)`);
+                } catch (err) {
+                    showToast("حدث خطأ أثناء نسخ الخطة: " + (err.message || err), "error");
+                } finally {
+                    setIsCopyingMonth(false);
+                }
+            };
+
             const startEditing = (cat, currentPoliciesStr) => {
                 setEditingCategory(cat);
                 const list = splitPolicies(currentPoliciesStr);
@@ -6596,6 +6754,15 @@
                             <p className="text-sm text-slate-500">استعراض المواضيع التدريبية المقررة بحسب الشهر والسنة والفئة</p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
+                            <button 
+                                type="button"
+                                onClick={() => openCopyMonthModal()}
+                                className="btn-secondary flex items-center gap-2 text-xs lg:text-sm font-bold text-sky-700 bg-sky-50/90 border border-sky-200 hover:bg-sky-100 hover:border-sky-300 shadow-sm transition-all cursor-pointer"
+                                title="نسخ خطة شهر كامل أو فئة محددة إلى شهر آخر"
+                            >
+                                <Icons.Clipboard />
+                                <span>نسخ خطة شهر</span>
+                            </button>
                             <button 
                                 type="button"
                                 onClick={() => {
@@ -6966,8 +7133,27 @@
                                                 <div className="text-slate-400 italic text-xs lg:text-sm py-4 w-full text-center bg-slate-50 rounded-xl border border-dashed border-slate-200 flex flex-col items-center justify-center gap-2">
                                                     <span>لا توجد خطة معتمدة لهذا الشهر</span>
                                                     <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                const prevM = selectedMonth === 1 ? 12 : selectedMonth - 1;
+                                                                const prevY = selectedMonth === 1 ? selectedYear - 1 : selectedYear;
+                                                                openCopyMonthModal({
+                                                                    sourceYear: prevY,
+                                                                    sourceMonth: prevM,
+                                                                    targetYear: selectedYear,
+                                                                    targetMonth: selectedMonth,
+                                                                    category: cat
+                                                                });
+                                                            }}
+                                                            className="text-sky-700 hover:text-sky-900 underline decoration-sky-300 hover:decoration-sky-600 transition-all cursor-pointer flex items-center gap-1"
+                                                        >
+                                                            <Icons.Clipboard />
+                                                            <span>نسخ من شهر آخر</span>
+                                                        </button>
+                                                        <span className="text-slate-300">|</span>
                                                         <button 
-                                                            type="button" 
+                                                            type="button"
                                                             onClick={() => {
                                                                 setImportTargetYear(selectedYear);
                                                                 setFetchedPlanResult(null);
@@ -6981,7 +7167,7 @@
                                                         </button>
                                                         <span className="text-slate-300">|</span>
                                                         <button 
-                                                            type="button" 
+                                                            type="button"
                                                             onClick={() => { setRestoreYear(selectedYear); setShowRestoreModal(true); }}
                                                             className="text-indigo-600 hover:text-indigo-800 underline decoration-indigo-300 hover:decoration-indigo-600 transition-all cursor-pointer"
                                                         >
@@ -7496,6 +7682,193 @@
                                 </div>
                             </div>
                         </div>
+                    )}
+
+                    {/* Copy Plan From Month To Another Month Modal */}
+                    {showCopyMonthModal && (
+                        <ModalPortal>
+                            <div
+                                className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-slate-900/55 backdrop-blur-sm fade-in no-print overflow-y-auto"
+                                onClick={() => !isCopyingMonth && setShowCopyMonthModal(false)}
+                            >
+                                <div
+                                    className="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border border-slate-100 slide-up text-right my-auto"
+                                    dir="rtl"
+                                    onClick={e => e.stopPropagation()}
+                                >
+                                    {/* Modal Header */}
+                                    <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-gradient-to-l from-sky-50/80 via-white to-indigo-50/40">
+                                        <div className="flex items-center gap-3">
+                                            <div className="w-10 h-10 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center shrink-0 border border-sky-200/80">
+                                                <Icons.Clipboard />
+                                            </div>
+                                            <div>
+                                                <h3 className="font-bold text-slate-800 text-base lg:text-lg">نسخ الخطة التدريبية من شهر إلى آخر</h3>
+                                                <p className="text-xs text-slate-500">انسخ سياسات ومواضيع شهر كامل أو فئة محددة إلى أي شهر آخر مع ضبط التواريخ تلقائياً</p>
+                                            </div>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            disabled={isCopyingMonth}
+                                            onClick={() => setShowCopyMonthModal(false)}
+                                            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors"
+                                        >
+                                            ✕
+                                        </button>
+                                    </div>
+
+                                    {/* Modal Body */}
+                                    <div className="p-5 space-y-4 overflow-y-auto flex-1">
+                                        {/* Source & Target Month Selectors */}
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80 space-y-1.5">
+                                                <label className="block text-xs font-bold text-slate-600">الشهر المصدر (نسخ من):</label>
+                                                <input
+                                                    type="month"
+                                                    value={`${copySourceYear}-${String(copySourceMonth).padStart(2, '0')}`}
+                                                    onChange={e => {
+                                                        if (!e.target.value) return;
+                                                        const [y, m] = e.target.value.split('-').map(Number);
+                                                        setCopySourceYear(y);
+                                                        setCopySourceMonth(m);
+                                                    }}
+                                                    disabled={isCopyingMonth}
+                                                    className="input-base text-xs lg:text-sm font-bold bg-white cursor-pointer py-2"
+                                                />
+                                                <p className="text-[11px] text-slate-500 font-semibold">
+                                                    {ARABIC_MONTHS[copySourceMonth - 1]} {copySourceYear}
+                                                </p>
+                                            </div>
+
+                                            <div className="bg-sky-50/60 p-3.5 rounded-xl border border-sky-200/80 space-y-1.5">
+                                                <label className="block text-xs font-bold text-sky-800">الشهر الهدف (نسخ إلى):</label>
+                                                <input
+                                                    type="month"
+                                                    value={`${copyTargetYear}-${String(copyTargetMonth).padStart(2, '0')}`}
+                                                    onChange={e => {
+                                                        if (!e.target.value) return;
+                                                        const [y, m] = e.target.value.split('-').map(Number);
+                                                        setCopyTargetYear(y);
+                                                        setCopyTargetMonth(m);
+                                                    }}
+                                                    disabled={isCopyingMonth}
+                                                    className="input-base text-xs lg:text-sm font-bold bg-white cursor-pointer py-2 border-sky-200"
+                                                />
+                                                <p className="text-[11px] text-sky-700 font-semibold">
+                                                    {ARABIC_MONTHS[copyTargetMonth - 1]} {copyTargetYear}
+                                                </p>
+                                            </div>
+                                        </div>
+
+                                        {/* Category Selector */}
+                                        <div className="space-y-1">
+                                            <label className="block text-xs font-bold text-slate-600">الفئات المراد نسخها</label>
+                                            <select
+                                                value={copyCategoryFilter}
+                                                onChange={e => setCopyCategoryFilter(e.target.value)}
+                                                disabled={isCopyingMonth}
+                                                className="input-base text-xs font-bold bg-white cursor-pointer py-2"
+                                            >
+                                                <option value="الكل">كل الفئات</option>
+                                                {(data.categories || []).map(c => (
+                                                    <option key={c} value={c}>{c}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+
+                                        {isVisitDaysRestricted && copyDateMode === 'shift' && (
+                                            <div className="bg-sky-50/70 border border-sky-200/80 rounded-xl p-2.5 text-[11px] text-sky-900 font-medium">
+                                                سيتم ضبط التواريخ المنسوخة تلقائياً لتوافق أقرب <strong>يوم تدريب أسبوعي محدد</strong> ({visitDays.map(d => ARABIC_WEEKDAY_MAP[d]).join('، ')}) داخل شهر {ARABIC_MONTHS[copyTargetMonth - 1]} {copyTargetYear}.
+                                            </div>
+                                        )}
+
+                                        {/* Validation Warnings or Live Preview */}
+                                        {copyMonthPreview.sameMonth ? (
+                                            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-center text-xs font-bold text-amber-800">
+                                                الشهر المصدر والشهر الهدف متطابقان ({ARABIC_MONTHS[copySourceMonth - 1]} {copySourceYear}). يرجى اختيار شهر هدف مختلف.
+                                            </div>
+                                        ) : copyMonthPreview.items.length === 0 ? (
+                                            <div className="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-6 text-center space-y-1">
+                                                <p className="text-sm font-bold text-slate-600">لا توجد خطة محفوظة في شهر {ARABIC_MONTHS[copySourceMonth - 1]} {copySourceYear}</p>
+                                                <p className="text-xs text-slate-400">اختر شهراً مصدراً يحتوي على سياسات مسجلة لإتمام عملية النسخ.</p>
+                                            </div>
+                                        ) : (
+                                            <div className="space-y-2.5">
+                                                <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+                                                    <span>معاينة الخطة التي سيتم حفظها في {ARABIC_MONTHS[copyTargetMonth - 1]} {copyTargetYear}:</span>
+                                                    <span className="text-sky-700 bg-sky-50 border border-sky-200/70 px-2.5 py-0.5 rounded-lg tabular-nums">
+                                                        {copyMonthPreview.items.length} فئة · {copyMonthPreview.totalPoliciesCount} موضوع منسوخ
+                                                    </span>
+                                                </div>
+                                                <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-xl overflow-hidden max-h-60 overflow-y-auto bg-white">
+                                                    {copyMonthPreview.items.map((item, idx) => (
+                                                        <div key={idx} className="p-3 space-y-1.5 hover:bg-sky-50/20 transition-colors">
+                                                            <div className="flex items-center justify-between">
+                                                                <span className="font-bold text-slate-800 text-xs">{item.category}</span>
+                                                                <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                                                                    الإجمالي بعد النسخ: {item.policies.length} موضوع
+                                                                    {copyMode === 'merge' && item.existingTargetCount > 0 ? ` (كان يوجد ${item.existingTargetCount})` : ''}
+                                                                </span>
+                                                            </div>
+                                                            <div className="flex flex-wrap gap-1.5">
+                                                                {item.policies.map((pol, pIdx) => {
+                                                                    const { base, days, dates } = parsePolicyDaysAndDates(pol);
+                                                                    return (
+                                                                        <span key={pIdx} className="bg-slate-50 text-slate-700 px-2 py-1 rounded-lg text-[11px] font-bold border border-slate-200/80 flex items-center gap-1">
+                                                                            <span>{base}</span>
+                                                                            {days > 0 && (
+                                                                                <span className="text-[9px] bg-sky-100 text-sky-800 px-1 py-0.5 rounded font-extrabold">
+                                                                                    {days === 1 ? "يوم" : "يومان"}
+                                                                                </span>
+                                                                            )}
+                                                                            {dates && dates.length > 0 && (
+                                                                                <span className="text-[10px] text-sky-700 font-semibold tabular-nums">
+                                                                                    ({formatDatesArabic(dates)})
+                                                                                </span>
+                                                                            )}
+                                                                        </span>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* Modal Footer */}
+                                    <div className="p-4 border-t border-slate-100 flex items-center justify-end gap-2.5 bg-slate-50/80">
+                                        <button
+                                            type="button"
+                                            disabled={isCopyingMonth}
+                                            onClick={() => setShowCopyMonthModal(false)}
+                                            className="btn-secondary py-2 px-4 text-xs"
+                                        >
+                                            إلغاء
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={isCopyingMonth || copyMonthPreview.sameMonth || copyMonthPreview.items.length === 0}
+                                            onClick={handleExecuteCopyMonth}
+                                            className="btn-primary py-2 px-5 text-xs"
+                                        >
+                                            {isCopyingMonth ? (
+                                                <>
+                                                    <Icons.Loading />
+                                                    <span>جاري نسخ الخطة...</span>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <Icons.Check />
+                                                    <span>تأكيد النسخ إلى {ARABIC_MONTHS[copyTargetMonth - 1]} {copyTargetYear}</span>
+                                                </>
+                                            )}
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </ModalPortal>
                     )}
                 </div>
             );
