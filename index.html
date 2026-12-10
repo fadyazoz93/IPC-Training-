@@ -4940,6 +4940,7 @@
             const hospitalLogo = data?.settings?.slice().reverse().find(s => s.Type === 'Hospital_Logo')?.Value || '';
             const hospitalLogoLeft = data?.settings?.slice().reverse().find(s => s.Type === 'Hospital_Logo_Left')?.Value || '';
             const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+            const [viewMonthStr, setViewMonthStr] = useState(() => new Date().toISOString().slice(0, 7));
             const [category, setCategory] = useState(data.categories[0] || "");
             const [selectedPolicies, setSelectedPolicies] = useState([]);
             const [trainer, setTrainer] = useState("");
@@ -5001,14 +5002,39 @@
                 }
             };
 
-            const currentMonth = date ? parseInt(date.split('-')[1], 10) : new Date().getMonth() + 1;
-            const currentYear = date ? parseInt(date.split('-')[0], 10) : new Date().getFullYear();
+            useEffect(() => {
+                if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+                    setViewMonthStr(date.slice(0, 7));
+                }
+            }, [date]);
+
+            const activeYearMonth = (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) ? date.slice(0, 7) : viewMonthStr;
+            const currentMonth = activeYearMonth ? parseInt(activeYearMonth.split('-')[1], 10) : new Date().getMonth() + 1;
+            const currentYear = activeYearMonth ? parseInt(activeYearMonth.split('-')[0], 10) : new Date().getFullYear();
             const trainers = data.settings.filter(s => s.Type === "Trainer").map(s => s.Value);
             const visitDays = useMemo(() => getVisitDaysFromSettings(data?.settings), [data?.settings]);
             const isVisitDaysRestricted = visitDays.length > 0 && visitDays.length < 7;
             const allowedMonthDates = useMemo(
                 () => getAllowedDatesInMonth(currentYear, currentMonth, visitDays),
                 [currentYear, currentMonth, visitDays]
+            );
+
+            const recordedDatesForCategory = useMemo(() => {
+                const set = new Set();
+                const targetCat = String(category || "").trim();
+                if (!targetCat) return set;
+                (data.logs || []).forEach(l => {
+                    if (String(l.Category || "").trim() === targetCat) {
+                        const logDateStr = l.Date ? String(l.Date).split('T')[0].trim() : "";
+                        if (logDateStr) set.add(logDateStr);
+                    }
+                });
+                return set;
+            }, [data.logs, category]);
+
+            const availableMonthDates = useMemo(
+                () => allowedMonthDates.filter(item => !recordedDatesForCategory.has(item.date)),
+                [allowedMonthDates, recordedDatesForCategory]
             );
 
             const allPlannedDaysForCategory = useMemo(() => {
@@ -5027,30 +5053,38 @@
             }, [data.plan, category, currentMonth, currentYear]);
 
             const plannedDaysForCategory = useMemo(() => {
-                const recordedDates = new Set();
-                (data.logs || []).forEach(l => {
-                    if (String(l.Category || "").trim() === String(category || "").trim()) {
-                        const logDateStr = l.Date ? String(l.Date).split('T')[0].trim() : "";
-                        if (logDateStr) recordedDates.add(logDateStr);
-                    }
-                });
-                return allPlannedDaysForCategory.filter(d => !recordedDates.has(d));
-            }, [allPlannedDaysForCategory, data.logs, category]);
+                return allPlannedDaysForCategory.filter(d => !recordedDatesForCategory.has(d));
+            }, [allPlannedDaysForCategory, recordedDatesForCategory]);
 
-            // Auto-select the first planned training date of the month when category changes,
-            // or snap to nearest allowed visit day if visit days filtering is enabled
+            // Auto-select the first unrecorded planned training date of the month when category or logs change,
+            // or fall back to the nearest unrecorded available training day in the month
             useEffect(() => {
                 if (plannedDaysForCategory.length > 0) {
-                    if (!plannedDaysForCategory.includes(date)) {
+                    if (!date || !plannedDaysForCategory.includes(date)) {
                         setDate(plannedDaysForCategory[0]);
                     }
-                } else if (isVisitDaysRestricted && date) {
-                    const snapped = snapDateToNearestVisitDay(date, visitDays);
-                    if (snapped && snapped !== date) {
-                        setDate(snapped);
+                } else {
+                    const isCurrentDateValid = Boolean(
+                        date &&
+                        !recordedDatesForCategory.has(date) &&
+                        availableMonthDates.some(item => item.date === date)
+                    );
+                    if (!isCurrentDateValid) {
+                        if (availableMonthDates.length > 0) {
+                            if (date && isVisitDaysRestricted) {
+                                const snapped = snapDateToNearestVisitDay(date, visitDays, recordedDatesForCategory);
+                                if (snapped && availableMonthDates.some(item => item.date === snapped)) {
+                                    setDate(snapped);
+                                    return;
+                                }
+                            }
+                            setDate(availableMonthDates[0].date);
+                        } else {
+                            setDate("");
+                        }
                     }
                 }
-            }, [category, plannedDaysForCategory, isVisitDaysRestricted, visitDays]);
+            }, [category, plannedDaysForCategory, availableMonthDates, recordedDatesForCategory, isVisitDaysRestricted, visitDays]);
 
             const plannedPoliciesForThis = useMemo(() => {
                 const planItem = getPlanItem(data.plan, currentMonth, category, currentYear);
@@ -5118,6 +5152,7 @@
             }, [data.logs, date, category]);
 
             const handleSave = async () => {
+                if (!date) return showToast("لا يوجد يوم تدريب متاح محدد لهذه الفئة في هذا الشهر", "error");
                 if (!selectedPolicies.length || !selectedTrainees.length || !trainer) return showToast("يرجى استكمال البيانات (المتدربين، المواضيع، المدرب)", "error");
                 setIsSaving(true);
                 try {
@@ -5133,7 +5168,7 @@
                 <div className="max-w-7xl mx-auto p-4 lg:p-6 space-y-4 lg:space-y-6 fade-in h-full flex flex-col lg:block pb-6 relative normal-print-content">
                      {/* Print Header for Training Page */}
                     <div className="print-only">
-                        <PrintHeader title="نموذج تسجيل تدريب" subtitle={date} hospitalName={hospitalName} hospitalLogo={hospitalLogo} hospitalLogoLeft={hospitalLogoLeft} />
+                        <PrintHeader title="نموذج تسجيل تدريب" subtitle={date || `${ARABIC_MONTHS[currentMonth - 1]} ${currentYear}`} hospitalName={hospitalName} hospitalLogo={hospitalLogo} hospitalLogoLeft={hospitalLogoLeft} />
                     </div>
 
                      <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-2 slide-up no-print">
@@ -5147,7 +5182,7 @@
                              </button>
                         </div>
                         
-                        <button onClick={handleSave} disabled={selectedTrainees.length === 0 || isSaving} 
+                        <button onClick={handleSave} disabled={selectedTrainees.length === 0 || isSaving || !date} 
                                 className="w-full md:w-auto btn-primary py-3 px-8 text-sm lg:text-base shadow-lg shadow-indigo-500/30 transition-all duration-300 rounded-xl flex justify-center items-center order-last md:order-none">
                             {isSaving ? <Icons.Loading /> : <Icons.Check />}
                             <span>{isSaving ? "جاري الحفظ..." : "اعتماد الحضور"}</span>
@@ -5180,18 +5215,16 @@
                                             <span>أيام التدريب المخططة للفئة</span>
                                             {allPlannedDaysForCategory.length > 0 && (
                                                 <span className="text-[10px] font-medium text-slate-400">
-                                                    ({allPlannedDaysForCategory.length} أيام في خطة الشهر)
+                                                    {plannedDaysForCategory.length === allPlannedDaysForCategory.length
+                                                        ? `(${allPlannedDaysForCategory.length} أيام في خطة الشهر)`
+                                                        : `(${plannedDaysForCategory.length} متبقي من ${allPlannedDaysForCategory.length})`}
                                                 </span>
                                             )}
                                         </label>
-                                        {allPlannedDaysForCategory.length > 0 ? (
+                                        {plannedDaysForCategory.length > 0 ? (
                                             <div className="flex flex-wrap gap-2 mb-2">
-                                                {allPlannedDaysForCategory.map(d => {
+                                                {plannedDaysForCategory.map(d => {
                                                     const isSelected = date === d;
-                                                    const isRecorded = (data.logs || []).some(l => 
-                                                        String(l.Category || "").trim() === String(category || "").trim() && 
-                                                        String(l.Date || "").split('T')[0].trim() === d
-                                                    );
                                                     const label = formatDateWithWeekday(d);
                                                     
                                                     return (
@@ -5202,19 +5235,18 @@
                                                             className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
                                                                 isSelected 
                                                                 ? 'bg-indigo-600 text-white border-indigo-600 shadow-md scale-105' 
-                                                                : isRecorded
-                                                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:border-emerald-300'
                                                                 : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'
                                                             }`}
                                                         >
                                                             <span>{label}</span>
-                                                            {isRecorded && !isSelected && (
-                                                                <span className="text-[9px] text-emerald-600 bg-emerald-100/70 px-1 py-0.5 rounded font-bold">مسجل</span>
-                                                            )}
                                                             {isSelected && <Icons.Check />}
                                                         </button>
                                                     );
                                                 })}
+                                            </div>
+                                        ) : allPlannedDaysForCategory.length > 0 ? (
+                                            <div className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200/80 p-2.5 rounded-xl text-center mb-2">
+                                                تم تسجيل جميع أيام التدريب المخططة لهذه الفئة خلال هذا الشهر
                                             </div>
                                         ) : (
                                             <div className="text-[10px] text-slate-400 bg-slate-50 border border-dashed border-slate-200 p-2.5 rounded-xl text-center mb-2">
@@ -5223,53 +5255,54 @@
                                         )}
                                     </div>
                                     <div>
-                                        {isVisitDaysRestricted ? (
-                                            <div className="space-y-2.5">
-                                                <div className="flex items-center justify-between">
-                                                    <label className="block text-xs font-bold text-slate-500">تاريخ التدريب (أيام التدريب فقط)</label>
-                                                    <span className="text-[10px] font-bold text-sky-700 bg-sky-50 border border-sky-200/70 px-2 py-0.5 rounded-lg tabular-nums">
-                                                        {allowedMonthDates.length} أيام في {ARABIC_MONTHS[currentMonth - 1]}
-                                                    </span>
-                                                </div>
-                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                                    <input
-                                                        type="month"
-                                                        value={`${currentYear}-${String(currentMonth).padStart(2, '0')}`}
-                                                        onChange={e => {
-                                                            if (!e.target.value) return;
-                                                            const [y, m] = e.target.value.split('-').map(Number);
-                                                            const nextAllowed = getAllowedDatesInMonth(y, m, visitDays);
-                                                            if (nextAllowed.length > 0) {
-                                                                setDate(nextAllowed[0].date);
-                                                            } else {
-                                                                setDate(formatYmdSafe(y, m, 1));
-                                                            }
-                                                        }}
-                                                        className="input-base text-xs font-bold cursor-pointer hover:border-sky-300 py-2"
-                                                        title="تغيير الشهر والسنة"
-                                                    />
-                                                    <select
-                                                        value={date}
-                                                        onChange={e => setDate(e.target.value)}
-                                                        className="input-base text-xs lg:text-sm font-bold cursor-pointer hover:border-sky-300 bg-white py-2"
-                                                    >
-                                                        {!allowedMonthDates.some(item => item.date === date) && date && (
-                                                            <option value={date}>{formatDateWithWeekday(date)} ({date})</option>
-                                                        )}
-                                                        {allowedMonthDates.map(item => (
-                                                            <option key={item.date} value={item.date}>
-                                                                {item.label}
-                                                            </option>
-                                                        ))}
-                                                    </select>
-                                                </div>
+                                        <div className="space-y-2.5">
+                                            <div className="flex items-center justify-between">
+                                                <label className="block text-xs font-bold text-slate-500">
+                                                    {isVisitDaysRestricted ? "تاريخ التدريب (أيام التدريب فقط)" : "تاريخ التدريب"}
+                                                </label>
+                                                <span className="text-[10px] font-bold text-sky-700 bg-sky-50 border border-sky-200/70 px-2 py-0.5 rounded-lg tabular-nums">
+                                                    {availableMonthDates.length} متاح في {ARABIC_MONTHS[currentMonth - 1]}
+                                                </span>
                                             </div>
-                                        ) : (
-                                            <>
-                                                <label className="block text-xs font-bold text-slate-400 mb-1">تاريخ التدريب</label>
-                                                <input type="date" value={date} onChange={e => setDate(e.target.value)} className="input-base text-sm lg:text-base cursor-pointer hover:border-indigo-200" />
-                                            </>
-                                        )}
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                <input
+                                                    type="month"
+                                                    value={`${currentYear}-${String(currentMonth).padStart(2, '0')}`}
+                                                    onChange={e => {
+                                                        if (!e.target.value) return;
+                                                        const [y, m] = e.target.value.split('-').map(Number);
+                                                        setViewMonthStr(e.target.value);
+                                                        const nextAllowed = getAllowedDatesInMonth(y, m, visitDays)
+                                                            .filter(item => !recordedDatesForCategory.has(item.date));
+                                                        if (nextAllowed.length > 0) {
+                                                            setDate(nextAllowed[0].date);
+                                                        } else {
+                                                            setDate("");
+                                                        }
+                                                    }}
+                                                    className="input-base text-xs font-bold cursor-pointer hover:border-sky-300 py-2"
+                                                    title="تغيير الشهر والسنة"
+                                                />
+                                                <select
+                                                    value={date}
+                                                    onChange={e => setDate(e.target.value)}
+                                                    disabled={availableMonthDates.length === 0 && !(date && !recordedDatesForCategory.has(date))}
+                                                    className="input-base text-xs lg:text-sm font-bold cursor-pointer hover:border-sky-300 bg-white py-2 disabled:bg-slate-50 disabled:text-slate-400"
+                                                >
+                                                    {availableMonthDates.length === 0 && !(date && !recordedDatesForCategory.has(date)) && (
+                                                        <option value="">تم تسجيل جميع الأيام المتاحة</option>
+                                                    )}
+                                                    {date && !recordedDatesForCategory.has(date) && !availableMonthDates.some(item => item.date === date) && (
+                                                        <option value={date}>{formatDateWithWeekday(date)} ({date})</option>
+                                                    )}
+                                                    {availableMonthDates.map(item => (
+                                                        <option key={item.date} value={item.date}>
+                                                            {item.label}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                        </div>
                                     </div>
                                     <div>
                                         <label className="block text-xs font-bold text-slate-400 mb-1">القائم بالتدريب</label>
@@ -5284,7 +5317,9 @@
                             <div className="card p-5 lg:p-6 flex flex-col max-h-[400px]">
                                 <h3 className="font-bold text-slate-800 text-base lg:text-lg mb-3 lg:mb-4 flex justify-between items-center">
                                     المواضيع
-                                    <span className="text-[10px] bg-indigo-50 text-indigo-600 px-2 py-1 rounded-lg">تاريخ {new Date(date).getDate()} {ARABIC_MONTHS[currentMonth-1]}</span>
+                                    <span className="text-[10px] bg-indigo-50 text-indigo-600 px-2 py-1 rounded-lg">
+                                        {date ? `تاريخ ${parseYmdSafe(date)?.day || new Date(date).getDate()} ${ARABIC_MONTHS[currentMonth - 1]}` : `${ARABIC_MONTHS[currentMonth - 1]} ${currentYear}`}
+                                    </span>
                                 </h3>
                                 <div className="space-y-2 overflow-y-auto pr-2 flex-1 scrollbar-thin">
                                     {plannedPoliciesForThis.length > 0 ? (
@@ -6253,6 +6288,11 @@
             const [editingPolicies, setEditingPolicies] = useState([]);
             const [isSaving, setIsSaving] = useState(false);
             const [policySearch, setPolicySearch] = useState("");
+            const [planViewMode, setPlanViewMode] = useState("builder"); // 'builder' | 'monthly'
+            const [builderCategory, setBuilderCategory] = useState(() => (data?.categories?.[0] || ""));
+            const [builderPolicy, setBuilderPolicy] = useState("");
+            const [builderMonthSchedule, setBuilderMonthSchedule] = useState({});
+            const [isSavingBuilder, setIsSavingBuilder] = useState(false);
             const showToast = useToast();
 
             // Plan restoration from logs state
@@ -6761,6 +6801,169 @@
                 });
             };
 
+            // --- Category + Policy -> Months Builder Logic ---
+            useEffect(() => {
+                const cats = data?.categories || [];
+                if (cats.length > 0 && !cats.includes(builderCategory)) {
+                    setBuilderCategory(cats[0]);
+                } else if (cats.length === 0 && builderCategory) {
+                    setBuilderCategory("");
+                }
+            }, [data?.categories, builderCategory]);
+
+            useEffect(() => {
+                if (allSettingsPolicies.length > 0 && !builderPolicy) {
+                    setBuilderPolicy(allSettingsPolicies[0]);
+                }
+            }, [allSettingsPolicies, builderPolicy]);
+
+            const categoryAnnualSummary = useMemo(() => {
+                const map = new Map();
+                if (!builderCategory) return map;
+                allMonths.forEach(m => {
+                    const planItem = getPlanItem(data.plan, m, builderCategory, selectedYear);
+                    if (!planItem || !planItem.Policies) return;
+                    const list = splitPolicies(planItem.Policies);
+                    list.forEach(p => {
+                        const { base, days, dates } = parsePolicyDaysAndDates(p);
+                        if (!base) return;
+                        if (!map.has(base)) {
+                            map.set(base, { months: {}, count: 0 });
+                        }
+                        const entry = map.get(base);
+                        if (!entry.months[m]) {
+                            entry.count += 1;
+                        }
+                        entry.months[m] = { days, dates };
+                    });
+                });
+                return map;
+            }, [data.plan, builderCategory, selectedYear]);
+
+            useEffect(() => {
+                const next = {};
+                const policyEntry = builderPolicy ? categoryAnnualSummary.get(builderPolicy) : null;
+                allMonths.forEach(m => {
+                    const existing = policyEntry?.months?.[m];
+                    if (existing) {
+                        next[m] = {
+                            selected: true,
+                            days: existing.days || 0,
+                            dates: Array.isArray(existing.dates) ? [...existing.dates] : []
+                        };
+                    } else {
+                        next[m] = { selected: false, days: 0, dates: [] };
+                    }
+                });
+                setBuilderMonthSchedule(next);
+            }, [builderCategory, builderPolicy, selectedYear, categoryAnnualSummary]);
+
+            const builderSelectedMonthsCount = useMemo(() => {
+                return allMonths.filter(m => builderMonthSchedule[m]?.selected).length;
+            }, [builderMonthSchedule]);
+
+            const builderChangedMonthsCount = useMemo(() => {
+                if (!builderCategory || !builderPolicy) return 0;
+                let changed = 0;
+                allMonths.forEach(m => {
+                    const planItem = getPlanItem(data.plan, m, builderCategory, selectedYear);
+                    const existingList = planItem && planItem.Policies ? splitPolicies(planItem.Policies) : [];
+                    const cfg = builderMonthSchedule[m] || { selected: false, days: 0, dates: [] };
+                    let nextList;
+                    if (cfg.selected) {
+                        const formatted = formatPolicyName(builderPolicy, cfg.days, cfg.dates);
+                        let replaced = false;
+                        nextList = existingList.map(p => {
+                            const { base } = parsePolicyDaysAndDates(p);
+                            if (base === builderPolicy) {
+                                replaced = true;
+                                return formatted;
+                            }
+                            return p;
+                        });
+                        if (!replaced) nextList.push(formatted);
+                    } else {
+                        nextList = existingList.filter(p => parsePolicyDaysAndDates(p).base !== builderPolicy);
+                    }
+                    if (existingList.join(", ") !== nextList.join(", ")) {
+                        changed += 1;
+                    }
+                });
+                return changed;
+            }, [data.plan, builderCategory, builderPolicy, selectedYear, builderMonthSchedule]);
+
+            const applyBuilderMonthPreset = (monthsArray) => {
+                const targetSet = new Set(monthsArray);
+                setBuilderMonthSchedule(prev => {
+                    const next = {};
+                    allMonths.forEach(m => {
+                        const cur = prev[m] || { selected: false, days: 0, dates: [] };
+                        next[m] = { ...cur, selected: targetSet.has(m) };
+                    });
+                    return next;
+                });
+            };
+
+            const handleSavePolicyMonths = async () => {
+                if (!builderCategory) return showToast("يرجى اختيار الفئة المستهدفة أولاً", "error");
+                if (!builderPolicy) return showToast("يرجى اختيار السياسة التدريبية أولاً", "error");
+
+                const batchPayload = [];
+                allMonths.forEach(m => {
+                    const planItem = getPlanItem(data.plan, m, builderCategory, selectedYear);
+                    const existingList = planItem && planItem.Policies ? splitPolicies(planItem.Policies) : [];
+                    const cfg = builderMonthSchedule[m] || { selected: false, days: 0, dates: [] };
+                    let nextList;
+                    if (cfg.selected) {
+                        const formatted = formatPolicyName(builderPolicy, cfg.days, cfg.dates);
+                        let replaced = false;
+                        nextList = existingList.map(p => {
+                            const { base } = parsePolicyDaysAndDates(p);
+                            if (base === builderPolicy) {
+                                replaced = true;
+                                return formatted;
+                            }
+                            return p;
+                        });
+                        if (!replaced) nextList.push(formatted);
+                    } else {
+                        nextList = existingList.filter(p => parsePolicyDaysAndDates(p).base !== builderPolicy);
+                    }
+
+                    if (existingList.join(", ") !== nextList.join(", ")) {
+                        batchPayload.push({
+                            year: selectedYear,
+                            month: m,
+                            category: builderCategory,
+                            policies: nextList
+                        });
+                    }
+                });
+
+                if (batchPayload.length === 0) {
+                    return showToast("لا توجد تغييرات جديدة للحفظ", "info");
+                }
+
+                setIsSavingBuilder(true);
+                try {
+                    let res;
+                    try {
+                        res = await runServer('savePlanBatch', batchPayload);
+                    } catch (batchErr) {
+                        for (const item of batchPayload) {
+                            await runServer('savePlan', item);
+                        }
+                        res = await runServer('getAllData');
+                    }
+                    refreshData(res);
+                    showToast(`تم حفظ خطة "${builderPolicy}" لفئة "${builderCategory}" (${builderSelectedMonthsCount} شهر في عام ${selectedYear}) بنجاح`);
+                } catch (err) {
+                    showToast("حدث خطأ أثناء حفظ الخطة: " + (err.message || err), "error");
+                } finally {
+                    setIsSavingBuilder(false);
+                }
+            };
+
             return (
                 <div className="space-y-6 fade-in p-4 lg:p-6 pb-24 lg:pb-6 normal-print-content">
                     <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 slide-up no-print">
@@ -6810,6 +7013,401 @@
                         </div>
                     </header>
 
+                    {/* View Mode Switcher */}
+                    <div className="no-print flex flex-wrap items-center gap-2 bg-white/80 p-1.5 rounded-2xl border border-slate-200/80 shadow-sm w-fit slide-up">
+                        <button
+                            type="button"
+                            onClick={() => setPlanViewMode("builder")}
+                            className={`px-4 py-2 rounded-xl text-xs lg:text-sm font-bold transition-all cursor-pointer flex items-center gap-2 ${
+                                planViewMode === "builder"
+                                    ? "bg-gradient-to-l from-sky-600 to-indigo-600 text-white shadow-sm"
+                                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100/80"
+                            }`}
+                        >
+                            <Icons.Check />
+                            <span>إعداد الخطة (الفئة والسياسة والأشهر)</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setPlanViewMode("monthly")}
+                            className={`px-4 py-2 rounded-xl text-xs lg:text-sm font-bold transition-all cursor-pointer flex items-center gap-2 ${
+                                planViewMode === "monthly"
+                                    ? "bg-gradient-to-l from-sky-600 to-indigo-600 text-white shadow-sm"
+                                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100/80"
+                            }`}
+                        >
+                            <Icons.Plan />
+                            <span>عرض وتعديل بالشهر</span>
+                        </button>
+                    </div>
+
+                    {planViewMode === "builder" ? (
+                        <div className="no-print space-y-6 slide-up">
+                            {/* Step 1 & 2: Category + Policy + Months Builder Card */}
+                            <div className="card p-5 lg:p-7 bg-white border border-slate-100 border-t-4 border-t-sky-500 space-y-6 shadow-sm">
+                                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                                    <div>
+                                        <h3 className="text-base lg:text-lg font-extrabold text-slate-800">إعداد الخطة التدريبية حسب الفئة والسياسة والأشهر</h3>
+                                        <p className="text-xs text-slate-500 mt-0.5">اختر الفئة المستهدفة والسياسة التدريبية ثم حدد الأشهر الخاصة بالتدريب خلال العام</p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={handleSavePolicyMonths}
+                                        disabled={isSavingBuilder || !builderCategory || !builderPolicy}
+                                        className="btn-primary py-2.5 px-6 text-xs lg:text-sm font-bold flex items-center justify-center gap-2 shrink-0 disabled:opacity-50"
+                                    >
+                                        {isSavingBuilder ? <Icons.Loading /> : <Icons.Check />}
+                                        <span>
+                                            {isSavingBuilder
+                                                ? "جاري الحفظ..."
+                                                : builderChangedMonthsCount > 0
+                                                ? `حفظ التعديلات (${builderChangedMonthsCount} شهر)`
+                                                : "حفظ توزيع الأشهر"}
+                                        </span>
+                                    </button>
+                                </div>
+
+                                {/* Selectors: Year, Category, Policy */}
+                                <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                                    <div className="md:col-span-2 space-y-1.5">
+                                        <label className="block text-xs font-bold text-slate-500">السنة</label>
+                                        <select
+                                            value={selectedYear}
+                                            onChange={e => setSelectedYear(parseInt(e.target.value, 10))}
+                                            className="input-base cursor-pointer font-bold text-sm bg-white hover:border-sky-300"
+                                        >
+                                            {Array.from(new Set([
+                                                new Date().getFullYear() - 1,
+                                                new Date().getFullYear(),
+                                                new Date().getFullYear() + 1,
+                                                new Date().getFullYear() + 2,
+                                                selectedYear
+                                            ])).sort((a, b) => a - b).map(y => (
+                                                <option key={y} value={y}>{y}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div className="md:col-span-4 space-y-1.5">
+                                        <label className="block text-xs font-bold text-slate-500">1. الفئة المستهدفة</label>
+                                        <select
+                                            value={builderCategory}
+                                            onChange={e => setBuilderCategory(e.target.value)}
+                                            className="input-base cursor-pointer font-bold text-sm bg-white hover:border-sky-300"
+                                        >
+                                            {(data.categories || []).length === 0 && (
+                                                <option value="">لا توجد فئات في الإعدادات</option>
+                                            )}
+                                            {(data.categories || []).map(c => (
+                                                <option key={c} value={c}>{c}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div className="md:col-span-6 space-y-1.5">
+                                        <label className="block text-xs font-bold text-slate-500">2. السياسة التدريبية</label>
+                                        <select
+                                            value={builderPolicy}
+                                            onChange={e => setBuilderPolicy(e.target.value)}
+                                            className="input-base cursor-pointer font-bold text-sm bg-white hover:border-sky-300"
+                                        >
+                                            {allSettingsPolicies.length === 0 && !builderPolicy && (
+                                                <option value="">لا توجد سياسات مضافة في الإعدادات</option>
+                                            )}
+                                            {builderPolicy && !allSettingsPolicies.includes(builderPolicy) && (
+                                                <option value={builderPolicy}>{builderPolicy}</option>
+                                            )}
+                                            {allSettingsPolicies.map(pol => {
+                                                const scheduledCount = categoryAnnualSummary.get(pol)?.count || 0;
+                                                return (
+                                                    <option key={pol} value={pol}>
+                                                        {pol}{scheduledCount > 0 ? ` (${scheduledCount} ${scheduledCount === 1 ? 'شهر' : 'أشهر'})` : ''}
+                                                    </option>
+                                                );
+                                            })}
+                                        </select>
+                                    </div>
+                                </div>
+
+                                {/* Step 3: Months Selection Grid */}
+                                <div className="space-y-3 pt-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="text-xs lg:text-sm font-extrabold text-slate-700">3. تحديد الأشهر الخاصة بالتدريب ({selectedYear})</span>
+                                            <span className="text-[11px] font-bold text-sky-700 bg-sky-50 border border-sky-200/80 px-2.5 py-0.5 rounded-lg tabular-nums">
+                                                المحدد: {builderSelectedMonthsCount} / 12 شهر
+                                            </span>
+                                            {isVisitDaysRestricted && (
+                                                <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-2.5 py-0.5 rounded-lg">
+                                                    أيام التدريب: {visitDays.map(d => ARABIC_WEEKDAY_MAP[d]).join('، ')}
+                                                </span>
+                                            )}
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                onClick={() => applyBuilderMonthPreset(allMonths)}
+                                                className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white border border-sky-200 text-sky-700 hover:bg-sky-50 transition-colors cursor-pointer"
+                                            >
+                                                كل الأشهر
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => applyBuilderMonthPreset([1, 4, 7, 10])}
+                                                className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 transition-colors cursor-pointer"
+                                            >
+                                                ربع سنوي
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => applyBuilderMonthPreset([1, 7])}
+                                                className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 transition-colors cursor-pointer"
+                                            >
+                                                نصف سنوي
+                                            </button>
+                                            {builderSelectedMonthsCount > 0 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => applyBuilderMonthPreset([])}
+                                                    className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-500 hover:text-red-600 hover:border-red-200 transition-colors cursor-pointer"
+                                                >
+                                                    مسح التحديد
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {!builderCategory || !builderPolicy ? (
+                                        <div className="text-center py-8 text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200 text-xs font-bold">
+                                            يرجى إضافة وتحديد الفئة والسياسة أولاً لتحديد أشهر التدريب.
+                                        </div>
+                                    ) : (
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                                            {allMonths.map(m => {
+                                                const cfg = builderMonthSchedule[m] || { selected: false, days: 0, dates: [] };
+                                                const isChecked = !!cfg.selected;
+                                                const monthAllowedDates = isChecked && cfg.days > 0 && isVisitDaysRestricted
+                                                    ? getAllowedDatesInMonth(selectedYear, m, visitDays)
+                                                    : [];
+
+                                                return (
+                                                    <div
+                                                        key={m}
+                                                        className={`rounded-xl border p-3 transition-all flex flex-col gap-2.5 ${
+                                                            isChecked
+                                                                ? "bg-sky-50/75 border-sky-300 shadow-sm"
+                                                                : "bg-slate-50/60 border-slate-200/80 hover:border-sky-200 hover:bg-white"
+                                                        }`}
+                                                    >
+                                                        <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                                                            <div className="flex items-center gap-2.5">
+                                                                <input
+                                                                    type="checkbox"
+                                                                    checked={isChecked}
+                                                                    onChange={() => {
+                                                                        setBuilderMonthSchedule(prev => {
+                                                                            const cur = prev[m] || { selected: false, days: 0, dates: [] };
+                                                                            return {
+                                                                                ...prev,
+                                                                                [m]: { ...cur, selected: !cur.selected }
+                                                                            };
+                                                                        });
+                                                                    }}
+                                                                    className="w-4 h-4 rounded accent-sky-600 cursor-pointer shrink-0"
+                                                                />
+                                                                <span className={`text-sm font-extrabold ${isChecked ? "text-sky-900" : "text-slate-700"}`}>
+                                                                    {ARABIC_MONTHS[m - 1]}
+                                                                </span>
+                                                            </div>
+                                                            <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md tabular-nums ${
+                                                                isChecked ? "bg-sky-600 text-white" : "bg-slate-200/70 text-slate-500"
+                                                            }`}>
+                                                                شهر {m}
+                                                            </span>
+                                                        </label>
+
+                                                        {isChecked && (
+                                                            <div className="space-y-2 pt-2 border-t border-sky-200/70">
+                                                                {/* Optional Duration Selector */}
+                                                                <div className="flex bg-white p-0.5 rounded-lg border border-sky-200/80 text-[10px] font-bold">
+                                                                    {[
+                                                                        { val: 0, label: "بدون تاريخ" },
+                                                                        { val: 1, label: "يوم" },
+                                                                        { val: 2, label: "يومان" }
+                                                                    ].map(opt => (
+                                                                        <button
+                                                                            key={opt.val}
+                                                                            type="button"
+                                                                            onClick={() => {
+                                                                                setBuilderMonthSchedule(prev => {
+                                                                                    const cur = prev[m] || { selected: true, days: 0, dates: [] };
+                                                                                    const nextDates = opt.val === 0
+                                                                                        ? []
+                                                                                        : opt.val === 1
+                                                                                        ? (cur.dates || []).slice(0, 1)
+                                                                                        : (cur.dates || []).slice(0, 2);
+                                                                                    return {
+                                                                                        ...prev,
+                                                                                        [m]: { ...cur, days: opt.val, dates: nextDates }
+                                                                                    };
+                                                                                });
+                                                                            }}
+                                                                            className={`flex-1 py-1 rounded-md transition-all cursor-pointer ${
+                                                                                cfg.days === opt.val
+                                                                                    ? "bg-sky-600 text-white shadow-sm"
+                                                                                    : "text-slate-500 hover:text-slate-800"
+                                                                            }`}
+                                                                        >
+                                                                            {opt.label}
+                                                                        </button>
+                                                                    ))}
+                                                                </div>
+
+                                                                {/* Optional Date Pickers */}
+                                                                {cfg.days > 0 && (
+                                                                    <div className="space-y-1.5">
+                                                                        {[0, ...(cfg.days === 2 ? [1] : [])].map(dIdx => (
+                                                                            <div key={dIdx}>
+                                                                                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                                                                                    {dIdx === 0 ? "تاريخ اليوم الأول" : "تاريخ اليوم الثاني"}
+                                                                                </label>
+                                                                                {isVisitDaysRestricted ? (
+                                                                                    <select
+                                                                                        value={(cfg.dates || [])[dIdx] || ""}
+                                                                                        onChange={e => {
+                                                                                            const val = e.target.value;
+                                                                                            setBuilderMonthSchedule(prev => {
+                                                                                                const cur = prev[m] || { selected: true, days: cfg.days, dates: [] };
+                                                                                                const nextDates = [...(cur.dates || [])];
+                                                                                                nextDates[dIdx] = val;
+                                                                                                return {
+                                                                                                    ...prev,
+                                                                                                    [m]: { ...cur, dates: nextDates }
+                                                                                                };
+                                                                                            });
+                                                                                        }}
+                                                                                        className="input-base text-[11px] font-bold py-1 px-2 bg-white cursor-pointer"
+                                                                                    >
+                                                                                        <option value="">-- اختر يوم التدريب --</option>
+                                                                                        {(cfg.dates || [])[dIdx] && !monthAllowedDates.some(it => it.date === cfg.dates[dIdx]) && (
+                                                                                            <option value={cfg.dates[dIdx]}>{formatDateWithWeekday(cfg.dates[dIdx])}</option>
+                                                                                        )}
+                                                                                        {monthAllowedDates.map(it => (
+                                                                                            <option key={it.date} value={it.date}>{it.label}</option>
+                                                                                        ))}
+                                                                                    </select>
+                                                                                ) : (
+                                                                                    <input
+                                                                                        type="date"
+                                                                                        value={(cfg.dates || [])[dIdx] || ""}
+                                                                                        onChange={e => {
+                                                                                            const val = e.target.value;
+                                                                                            setBuilderMonthSchedule(prev => {
+                                                                                                const cur = prev[m] || { selected: true, days: cfg.days, dates: [] };
+                                                                                                const nextDates = [...(cur.dates || [])];
+                                                                                                nextDates[dIdx] = val;
+                                                                                                return {
+                                                                                                    ...prev,
+                                                                                                    [m]: { ...cur, dates: nextDates }
+                                                                                                };
+                                                                                            });
+                                                                                        }}
+                                                                                        className="input-base text-[11px] font-bold py-1 px-2 bg-white cursor-pointer"
+                                                                                    />
+                                                                                )}
+                                                                            </div>
+                                                                        ))}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* Annual Summary Table for Selected Category */}
+                            {builderCategory && (
+                                <div className="card p-5 lg:p-6 bg-white border border-slate-100 shadow-sm space-y-4">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div>
+                                            <h3 className="text-sm lg:text-base font-extrabold text-slate-800">
+                                                ملخص خطة فئة <span className="text-sky-700">{builderCategory}</span> لعام {selectedYear}
+                                            </h3>
+                                            <p className="text-[11px] text-slate-500">اضغط على أي سياسة في الجدول لتعديل أشهرها مباشرة بالأعلى</p>
+                                        </div>
+                                        <span className="text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-3 py-1 rounded-xl tabular-nums">
+                                            {categoryAnnualSummary.size} سياسة مجدولة
+                                        </span>
+                                    </div>
+
+                                    {categoryAnnualSummary.size === 0 ? (
+                                        <div className="text-center py-8 bg-slate-50 rounded-xl border border-dashed border-slate-200 text-xs font-bold text-slate-400">
+                                            لا توجد سياسات مجدولة لفئة {builderCategory} في عام {selectedYear} حتى الآن. اختر سياسة وحدد أشهرها بالأعلى ثم اضغط حفظ.
+                                        </div>
+                                    ) : (
+                                        <div className="overflow-x-auto rounded-xl border border-slate-200/80">
+                                            <table className="w-full text-right text-xs border-collapse">
+                                                <thead>
+                                                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                                                        <th className="py-2.5 px-3 font-extrabold sticky right-0 bg-slate-50 min-w-[180px] border-l border-slate-200">السياسة التدريبية</th>
+                                                        {allMonths.map(m => (
+                                                            <th key={m} className="py-2.5 px-2 text-center font-bold whitespace-nowrap">{ARABIC_MONTHS[m - 1]}</th>
+                                                        ))}
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-100">
+                                                    {Array.from(categoryAnnualSummary.entries()).map(([polName, info]) => {
+                                                        const isActivePolicy = polName === builderPolicy;
+                                                        return (
+                                                            <tr
+                                                                key={polName}
+                                                                onClick={() => setBuilderPolicy(polName)}
+                                                                className={`cursor-pointer transition-colors ${
+                                                                    isActivePolicy ? "bg-sky-50/70" : "hover:bg-slate-50/90"
+                                                                }`}
+                                                            >
+                                                                <td className={`py-2.5 px-3 font-bold sticky right-0 border-l border-slate-100 ${
+                                                                    isActivePolicy ? "bg-sky-50 text-sky-900" : "bg-white text-slate-800"
+                                                                }`}>
+                                                                    <div className="flex items-center justify-between gap-2">
+                                                                        <span>{polName}</span>
+                                                                        <span className="text-[10px] font-bold text-slate-400 tabular-nums shrink-0">{info.count}</span>
+                                                                    </div>
+                                                                </td>
+                                                                {allMonths.map(m => {
+                                                                    const cell = info.months[m];
+                                                                    return (
+                                                                        <td key={m} className="py-2 px-1.5 text-center">
+                                                                            {cell ? (
+                                                                                <span
+                                                                                    title={cell.dates && cell.dates.length > 0 ? formatDatesArabic(cell.dates) : ARABIC_MONTHS[m - 1]}
+                                                                                    className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-sky-100 text-sky-700 border border-sky-200 font-extrabold"
+                                                                                >
+                                                                                    ✓
+                                                                                </span>
+                                                                            ) : (
+                                                                                <span className="text-slate-300">-</span>
+                                                                            )}
+                                                                        </td>
+                                                                    );
+                                                                })}
+                                                            </tr>
+                                                        );
+                                                    })}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    ) : (
+                        <>
                     {/* Interactive Filters Bar */}
                     <div className="no-print card p-4 lg:p-6 shadow-sm bg-white border border-slate-100 slide-up" style={{animationDelay: '0.1s'}}>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -7288,6 +7886,8 @@
                             </div>
                         )}
                     </div>
+                        </>
+                    )}
 
                     {/* Print Mode (All Months - Matrix Table) */}
                     <div className="print-only">
