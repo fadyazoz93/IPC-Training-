@@ -7523,11 +7523,6 @@
                                             <span className="text-[11px] font-bold text-sky-700 bg-sky-50 border border-sky-200/80 px-2.5 py-0.5 rounded-lg tabular-nums">
                                                 المحدد: {builderSelectedMonthsCount} / 12 شهر
                                             </span>
-                                            {isVisitDaysRestricted && (
-                                                <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-2.5 py-0.5 rounded-lg">
-                                                    أيام التدريب: {visitDays.map(d => ARABIC_WEEKDAY_MAP[d]).join('، ')}
-                                                </span>
-                                            )}
                                         </div>
 
                                         <div className="flex flex-wrap items-center gap-1.5">
@@ -7569,146 +7564,45 @@
                                             يرجى إضافة وتحديد الفئة والسياسة أولاً لتحديد أشهر التدريب.
                                         </div>
                                     ) : (
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
                                             {allMonths.map(m => {
                                                 const cfg = builderMonthSchedule[m] || { selected: false, days: 0, dates: [] };
                                                 const isChecked = !!cfg.selected;
-                                                const monthAllowedDates = isChecked && cfg.days > 0 && isVisitDaysRestricted
-                                                    ? getAllowedDatesInMonth(selectedYear, m, visitDays)
-                                                    : [];
 
                                                 return (
-                                                    <div
+                                                    <label
                                                         key={m}
-                                                        className={`rounded-xl border p-3 transition-all flex flex-col gap-2.5 ${
+                                                        className={`rounded-xl border px-3.5 py-3 min-h-[48px] transition-all flex items-center justify-between gap-2 cursor-pointer select-none ${
                                                             isChecked
-                                                                ? "bg-sky-50/75 border-sky-300 shadow-sm"
+                                                                ? "bg-sky-50/85 border-sky-300 shadow-sm"
                                                                 : "bg-slate-50/60 border-slate-200/80 hover:border-sky-200 hover:bg-white"
                                                         }`}
                                                     >
-                                                        <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
-                                                            <div className="flex items-center gap-2.5">
-                                                                <input
-                                                                    type="checkbox"
-                                                                    checked={isChecked}
-                                                                    onChange={() => {
-                                                                        setBuilderMonthSchedule(prev => {
-                                                                            const cur = prev[m] || { selected: false, days: 0, dates: [] };
-                                                                            return {
-                                                                                ...prev,
-                                                                                [m]: { ...cur, selected: !cur.selected }
-                                                                            };
-                                                                        });
-                                                                    }}
-                                                                    className="w-4 h-4 rounded accent-sky-600 cursor-pointer shrink-0"
-                                                                />
-                                                                <span className={`text-sm font-extrabold ${isChecked ? "text-sky-900" : "text-slate-700"}`}>
-                                                                    {ARABIC_MONTHS[m - 1]}
-                                                                </span>
-                                                            </div>
-                                                            <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md tabular-nums ${
-                                                                isChecked ? "bg-sky-600 text-white" : "bg-slate-200/70 text-slate-500"
-                                                            }`}>
-                                                                شهر {m}
+                                                        <div className="flex items-center gap-2.5">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={isChecked}
+                                                                onChange={() => {
+                                                                    setBuilderMonthSchedule(prev => {
+                                                                        const cur = prev[m] || { selected: false, days: 0, dates: [] };
+                                                                        return {
+                                                                            ...prev,
+                                                                            [m]: { ...cur, selected: !cur.selected }
+                                                                        };
+                                                                    });
+                                                                }}
+                                                                className="w-4 h-4 rounded accent-sky-600 cursor-pointer shrink-0"
+                                                            />
+                                                            <span className={`text-sm font-extrabold ${isChecked ? "text-sky-900" : "text-slate-700"}`}>
+                                                                {ARABIC_MONTHS[m - 1]}
                                                             </span>
-                                                        </label>
-
-                                                        {isChecked && (
-                                                            <div className="space-y-2 pt-2 border-t border-sky-200/70">
-                                                                {/* Optional Duration Selector */}
-                                                                <div className="flex bg-white p-0.5 rounded-lg border border-sky-200/80 text-[10px] font-bold">
-                                                                    {[
-                                                                        { val: 0, label: "بدون تاريخ" },
-                                                                        { val: 1, label: "يوم" },
-                                                                        { val: 2, label: "يومان" }
-                                                                    ].map(opt => (
-                                                                        <button
-                                                                            key={opt.val}
-                                                                            type="button"
-                                                                            onClick={() => {
-                                                                                setBuilderMonthSchedule(prev => {
-                                                                                    const cur = prev[m] || { selected: true, days: 0, dates: [] };
-                                                                                    const nextDates = opt.val === 0
-                                                                                        ? []
-                                                                                        : opt.val === 1
-                                                                                        ? (cur.dates || []).slice(0, 1)
-                                                                                        : (cur.dates || []).slice(0, 2);
-                                                                                    return {
-                                                                                        ...prev,
-                                                                                        [m]: { ...cur, days: opt.val, dates: nextDates }
-                                                                                    };
-                                                                                });
-                                                                            }}
-                                                                            className={`flex-1 py-1 rounded-md transition-all cursor-pointer ${
-                                                                                cfg.days === opt.val
-                                                                                    ? "bg-sky-600 text-white shadow-sm"
-                                                                                    : "text-slate-500 hover:text-slate-800"
-                                                                            }`}
-                                                                        >
-                                                                            {opt.label}
-                                                                        </button>
-                                                                    ))}
-                                                                </div>
-
-                                                                {/* Optional Date Pickers */}
-                                                                {cfg.days > 0 && (
-                                                                    <div className="space-y-1.5">
-                                                                        {[0, ...(cfg.days === 2 ? [1] : [])].map(dIdx => (
-                                                                            <div key={dIdx}>
-                                                                                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                                                                                    {dIdx === 0 ? "تاريخ اليوم الأول" : "تاريخ اليوم الثاني"}
-                                                                                </label>
-                                                                                {isVisitDaysRestricted ? (
-                                                                                    <select
-                                                                                        value={(cfg.dates || [])[dIdx] || ""}
-                                                                                        onChange={e => {
-                                                                                            const val = e.target.value;
-                                                                                            setBuilderMonthSchedule(prev => {
-                                                                                                const cur = prev[m] || { selected: true, days: cfg.days, dates: [] };
-                                                                                                const nextDates = [...(cur.dates || [])];
-                                                                                                nextDates[dIdx] = val;
-                                                                                                return {
-                                                                                                    ...prev,
-                                                                                                    [m]: { ...cur, dates: nextDates }
-                                                                                                };
-                                                                                            });
-                                                                                        }}
-                                                                                        className="input-base text-[11px] font-bold py-1 px-2 bg-white cursor-pointer"
-                                                                                    >
-                                                                                        <option value="">-- اختر يوم التدريب --</option>
-                                                                                        {(cfg.dates || [])[dIdx] && !monthAllowedDates.some(it => it.date === cfg.dates[dIdx]) && (
-                                                                                            <option value={cfg.dates[dIdx]}>{formatDateWithWeekday(cfg.dates[dIdx])}</option>
-                                                                                        )}
-                                                                                        {monthAllowedDates.map(it => (
-                                                                                            <option key={it.date} value={it.date}>{it.label}</option>
-                                                                                        ))}
-                                                                                    </select>
-                                                                                ) : (
-                                                                                    <input
-                                                                                        type="date"
-                                                                                        value={(cfg.dates || [])[dIdx] || ""}
-                                                                                        onChange={e => {
-                                                                                            const val = e.target.value;
-                                                                                            setBuilderMonthSchedule(prev => {
-                                                                                                const cur = prev[m] || { selected: true, days: cfg.days, dates: [] };
-                                                                                                const nextDates = [...(cur.dates || [])];
-                                                                                                nextDates[dIdx] = val;
-                                                                                                return {
-                                                                                                    ...prev,
-                                                                                                    [m]: { ...cur, dates: nextDates }
-                                                                                                };
-                                                                                            });
-                                                                                        }}
-                                                                                        className="input-base text-[11px] font-bold py-1 px-2 bg-white cursor-pointer"
-                                                                                    />
-                                                                                )}
-                                                                            </div>
-                                                                        ))}
-                                                                    </div>
-                                                                )}
-                                                            </div>
-                                                        )}
-                                                    </div>
+                                                        </div>
+                                                        <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md tabular-nums ${
+                                                            isChecked ? "bg-sky-600 text-white" : "bg-slate-200/70 text-slate-500"
+                                                        }`}>
+                                                            شهر {m}
+                                                        </span>
+                                                    </label>
                                                 );
                                             })}
                                         </div>
