@@ -1866,6 +1866,24 @@
             // Updated State to allow Month and Year Selection
             const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth() + 1);
             const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+            const [selectedCategoryFilter, setSelectedCategoryFilter] = useState("الكل");
+            const [expandedCategories, setExpandedCategories] = useState({});
+            const [mobilePolicySearch, setMobilePolicySearch] = useState("");
+            const [showMobileTable, setShowMobileTable] = useState(false);
+
+            const shiftMonth = (delta) => {
+                let nextM = selectedMonth + delta;
+                let nextY = selectedYear;
+                if (nextM > 12) {
+                    nextM = 1;
+                    nextY += 1;
+                } else if (nextM < 1) {
+                    nextM = 12;
+                    nextY -= 1;
+                }
+                setSelectedMonth(nextM);
+                setSelectedYear(nextY);
+            };
 
             // State to control inclusion of Policy & Category totals when printing / viewing
             const [includePolicyTotals, setIncludePolicyTotals] = useState(() => {
@@ -1956,6 +1974,8 @@
                     return { 
                         cat, 
                         total: totalInCat, 
+                        trainedMonth: trainedThisMonthGeneral,
+                        trainedYear: trainedThisYearGeneral,
                         coverageMonthGeneral, 
                         coverageYearGeneral,
                         monthlyPolicyDetails
@@ -1963,10 +1983,52 @@
                 });
 
                 const totalEmployees = activeEmployees.length;
-                const trainedThisMonthGeneral = new Set(data.logs.filter(l => getLogMonth(l) == selectedMonth && getLogYear(l) == selectedYear && activeEmpNamesSet.has((l.TraineeName || "").trim())).map(l => (l.TraineeName || "").trim())).size;
+                const monthLogsActive = (data.logs || []).filter(l => getLogMonth(l) == selectedMonth && getLogYear(l) == selectedYear && activeEmpNamesSet.has((l.TraineeName || "").trim()));
+                const yearLogsActive = (data.logs || []).filter(l => getLogYear(l) == selectedYear && activeEmpNamesSet.has((l.TraineeName || "").trim()));
+                const trainedThisMonthGeneral = new Set(monthLogsActive.map(l => (l.TraineeName || "").trim())).size;
+                const trainedThisYearGeneral = new Set(yearLogsActive.map(l => (l.TraineeName || "").trim())).size;
                 const generalCoverage = totalEmployees > 0 ? Math.min(100, Math.round((trainedThisMonthGeneral / totalEmployees) * 100)) : 0;
-                return { results, generalCoverage };
-            }, [data.logs, data.employees, data.categories, selectedMonth, selectedYear]);
+                const annualCoverage = totalEmployees > 0 ? Math.min(100, Math.round((trainedThisYearGeneral / totalEmployees) * 100)) : 0;
+
+                const sessionKeys = new Set();
+                const trainedPoliciesMonthSet = new Set();
+                (data.logs || []).forEach(l => {
+                    if (getLogMonth(l) == selectedMonth && getLogYear(l) == selectedYear) {
+                        const dStr = l.Date ? String(l.Date).split('T')[0].trim() : "";
+                        const cStr = String(l.Category || "").trim();
+                        if (dStr || cStr) sessionKeys.add(`${dStr}__${cStr}`);
+                        splitPolicies(l.Policies).forEach(p => {
+                            const base = getBasePolicyName(p);
+                            if (base) trainedPoliciesMonthSet.add(base);
+                        });
+                    }
+                });
+
+                const plannedPoliciesMonthSet = new Set();
+                (data.plan || []).filter(p => {
+                    const isSameMonth = parseInt(p.Month, 10) === parseInt(selectedMonth, 10) || String(p.Month).trim() === String(selectedMonth);
+                    const isSameYear = parseInt(p.Year, 10) === parseInt(selectedYear, 10) || String(p.Year || "").trim() === String(selectedYear);
+                    const isLegacyCurrentYear = (!p.Year || !String(p.Year).trim()) && parseInt(selectedYear, 10) === new Date().getFullYear();
+                    return isSameMonth && (isSameYear || isLegacyCurrentYear);
+                }).forEach(p => {
+                    splitPolicies(p.Policies).forEach(pol => {
+                        const base = getBasePolicyName(pol);
+                        if (base) plannedPoliciesMonthSet.add(base);
+                    });
+                });
+
+                return {
+                    results,
+                    generalCoverage,
+                    annualCoverage,
+                    totalEmployees,
+                    trainedThisMonthGeneral,
+                    trainedThisYearGeneral,
+                    sessionsThisMonth: sessionKeys.size,
+                    trainedPoliciesMonthCount: trainedPoliciesMonthSet.size,
+                    plannedPoliciesMonthCount: plannedPoliciesMonthSet.size
+                };
+            }, [data.logs, data.employees, data.categories, data.plan, selectedMonth, selectedYear]);
 
             const printTableData = useMemo(() => {
                 const activeEmployees = data.employees || [];
@@ -2170,193 +2232,516 @@
                 }, 80);
             };
 
+            const visibleCategoryResults = useMemo(() => {
+                if (selectedCategoryFilter === "الكل") return stats.results;
+                return stats.results.filter(r => r.cat === selectedCategoryFilter);
+            }, [stats.results, selectedCategoryFilter]);
+
+            const filteredMobilePolicyRows = useMemo(() => {
+                const q = mobilePolicySearch.trim().toLowerCase();
+                if (!q) return printTableData.rows;
+                return printTableData.rows.filter(r => String(r.policy || "").toLowerCase().includes(q));
+            }, [printTableData.rows, mobilePolicySearch]);
+
             return (
-                <div id="stats-print-area" className="space-y-6 lg:space-y-8 fade-in p-4 lg:p-6 pb-24 lg:pb-6 normal-print-content">
+                <div id="stats-print-area" className="max-w-[1400px] mx-auto space-y-5 lg:space-y-6 fade-in px-3.5 py-4 sm:px-5 lg:p-6 pb-24 lg:pb-8 normal-print-content">
                     {/* Print Header for Stats */}
                     <div className="print-only">
                         <PrintHeader title="تقرير الإحصائيات الشهرية" subtitle={`${ARABIC_MONTHS[selectedMonth - 1]} ${selectedYear}`} hospitalName={hospitalName} hospitalLogo={hospitalLogo} hospitalLogoLeft={hospitalLogoLeft} />
                     </div>
 
-                    <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-2 lg:mb-4 slide-up no-print">
-                        <div>
-                            <h2 className="text-xl lg:text-2xl font-bold text-slate-800">سجل التدريب</h2>
-                            <p className="text-sm text-slate-500">تحليل أداء التدريب لشهر {ARABIC_MONTHS[selectedMonth - 1]} / {selectedYear}</p>
+                    {/* Responsive Dashboard Header */}
+                    <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 slide-up no-print">
+                        <div className="min-w-0">
+                            <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight" style={{textWrap: 'balance'}}>
+                                لوحة التحكم والإحصائيات
+                            </h2>
+                            <p className="text-xs sm:text-sm text-slate-500 font-medium mt-0.5">
+                                تحليل أداء التدريب <span aria-hidden="true">·</span> {ARABIC_MONTHS[selectedMonth - 1]} {selectedYear}
+                            </p>
                         </div>
-                        <div className="flex gap-2">
-                            {/* Combined Month/Year Selector input (Month Calendar picker) */}
-                            <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-4 py-2 hover:border-indigo-300 transition-all shadow-sm no-print">
-                                <span className="text-xs font-bold text-slate-400 whitespace-nowrap">الشهر:</span>
-                                <input 
-                                    type="month" 
-                                    value={`${selectedYear}-${String(selectedMonth).padStart(2, '0')}`} 
-                                    onChange={(e) => {
-                                        if (e.target.value) {
-                                            const [y, m] = e.target.value.split('-').map(Number);
-                                            setSelectedMonth(m);
-                                            setSelectedYear(y);
-                                        }
-                                    }} 
-                                    className="bg-transparent outline-none text-xs lg:text-sm font-bold text-slate-700 cursor-pointer min-w-[130px]" 
-                                />
-                            </div>
-                            <div className="flex items-center gap-2 no-print">
-                                <button 
+
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full lg:w-auto">
+                            {/* Touch-friendly Month Navigation + Picker */}
+                            <div className="flex items-center justify-between bg-white border border-slate-200/90 rounded-xl shadow-sm overflow-hidden min-h-[44px] w-full sm:w-auto">
+                                <button
                                     type="button"
-                                    onClick={toggleAllTotals} 
-                                    title="تحديد أو إلغاء تضمين إجماليات التغطية (السياسات والفئات) عند الطباعة" 
-                                    className={`btn-secondary self-start md:self-auto transition-colors px-3 text-xs font-bold ${
-                                        includePolicyTotals && includeCategoryTotals 
-                                            ? 'bg-indigo-50 text-indigo-700 border-indigo-300' 
-                                            : (includePolicyTotals || includeCategoryTotals ? 'bg-blue-50 text-blue-700 border-blue-300' : 'bg-slate-50 text-slate-500 border-slate-200')
-                                    }`}
+                                    onClick={() => shiftMonth(-1)}
+                                    title="الشهر السابق"
+                                    aria-label="الشهر السابق"
+                                    className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-500 hover:text-sky-700 hover:bg-sky-50/70 transition-colors cursor-pointer border-l border-slate-100 shrink-0"
                                 >
-                                    <span>إجماليات الطباعة: {includePolicyTotals && includeCategoryTotals ? 'مضمّنة بالكامل ✓' : (includePolicyTotals || includeCategoryTotals ? 'مخصصة ⚙' : 'مستبعدة ✕')}</span>
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
                                 </button>
-                                <button onClick={handlePdfSave} className="btn-secondary self-start md:self-auto hover:bg-slate-50 transition-colors px-3">
-                                    <Icons.Download /> PDF
+                                <div className="flex items-center justify-center gap-2 px-3 flex-1">
+                                    <input
+                                        type="month"
+                                        value={`${selectedYear}-${String(selectedMonth).padStart(2, '0')}`}
+                                        onChange={(e) => {
+                                            if (e.target.value) {
+                                                const [y, m] = e.target.value.split('-').map(Number);
+                                                setSelectedMonth(m);
+                                                setSelectedYear(y);
+                                            }
+                                        }}
+                                        aria-label="اختيار الشهر والسنة"
+                                        className="bg-transparent outline-none text-xs sm:text-sm font-bold text-slate-800 cursor-pointer text-center min-w-[125px] tabular-nums"
+                                    />
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => shiftMonth(1)}
+                                    title="الشهر التالي"
+                                    aria-label="الشهر التالي"
+                                    className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-500 hover:text-sky-700 hover:bg-sky-50/70 transition-colors cursor-pointer border-r border-slate-100 shrink-0"
+                                >
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
                                 </button>
-                                <button onClick={() => exportHTMLToWord('stats-print-area', `تقرير_إحصائيات_${ARABIC_MONTHS[selectedMonth - 1]}_${selectedYear}`)} className="btn-secondary self-start md:self-auto hover:bg-indigo-50 hover:text-indigo-600 transition-colors px-3">
-                                    <Icons.Download /> Word
+                            </div>
+
+                            {/* Export Actions */}
+                            <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
+                                <button
+                                    type="button"
+                                    onClick={handlePdfSave}
+                                    className="btn-secondary min-h-[44px] px-4 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 hover:bg-slate-50"
+                                >
+                                    <Icons.Download />
+                                    <span>تصدير PDF</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => exportHTMLToWord('stats-print-area', `تقرير_إحصائيات_${ARABIC_MONTHS[selectedMonth - 1]}_${selectedYear}`)}
+                                    className="btn-secondary min-h-[44px] px-4 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 hover:bg-sky-50 hover:text-sky-700 hover:border-sky-200"
+                                >
+                                    <Icons.Download />
+                                    <span>تصدير Word</span>
                                 </button>
                             </div>
                         </div>
                     </header>
 
-                    <div className="relative overflow-hidden bg-gradient-to-br from-white via-sky-50/90 to-indigo-50/75 rounded-3xl p-6 lg:p-10 text-slate-900 border border-sky-200/80 shadow-lg shadow-sky-500/5 slide-up no-print" style={{animationDelay: '0.1s'}}>
-                        <div className="absolute -top-20 -right-20 w-72 h-72 bg-sky-200/30 rounded-full blur-3xl pointer-events-none"></div>
-                        <div className="absolute -bottom-24 -left-16 w-72 h-72 bg-indigo-200/25 rounded-full blur-3xl pointer-events-none"></div>
-                        <div className="relative flex flex-col md:flex-row justify-between items-center gap-6 lg:gap-10">
-                            <div className="text-center md:text-right space-y-2 max-w-xl">
-                                <span className="text-xs font-bold text-sky-700 tracking-wide">مؤشر الأداء التدريبي · {ARABIC_MONTHS[selectedMonth - 1]} {selectedYear}</span>
-                                <h2 className="text-3xl lg:text-4xl font-black tracking-tight text-slate-900" style={{textWrap: 'balance'}}>التغطية العامة للتدريب</h2>
-                                <p className="text-slate-600 text-sm lg:text-base font-medium">نسبة حضور العاملين في البرامج التدريبية المسجلة خلال الشهر المحدد</p>
-                            </div>
-                            <div className="relative w-32 h-32 lg:w-40 lg:h-40 flex items-center justify-center shrink-0">
-                                <svg className="w-full h-full transform -rotate-90" viewBox="0 0 120 120">
-                                    <defs>
-                                        <linearGradient id="coverageRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                                            <stop offset="0%" stopColor="#0284c7" />
-                                            <stop offset="100%" stopColor="#4f46e5" />
-                                        </linearGradient>
-                                    </defs>
-                                    <circle cx="60" cy="60" r="50" stroke="#e2e8f0" strokeWidth="10" fill="rgba(255,255,255,0.85)" />
-                                    <circle cx="60" cy="60" r="50" stroke="url(#coverageRingGrad)" strokeWidth="10" fill="transparent" strokeDasharray="314" strokeDashoffset={314 - (314 * stats.generalCoverage) / 100} className="transition-all duration-1000 ease-out" strokeLinecap="round" />
-                                </svg>
-                                <div className="absolute inset-0 flex flex-col items-center justify-center">
-                                    <span className="text-3xl lg:text-4xl font-black text-slate-900 tabular-nums">{stats.generalCoverage}%</span>
-                                    <span className="text-[10px] font-bold text-slate-500">نسبة التغطية</span>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 no-print">
-                        {stats.results.map((r, i) => (
-                            <div key={r.cat} className="card p-6 lg:p-8 transition-all duration-300 group slide-up" style={{animationDelay: `${0.15 + (i * 0.06)}s`}}>
-                                <div className="flex justify-between items-start mb-6 border-b border-slate-100 pb-4">
-                                    <div>
-                                        <h3 className="font-bold text-slate-900 text-lg">{r.cat}</h3>
-                                        <span className="text-xs text-slate-500 font-semibold tabular-nums">إجمالي الموظفين · {r.total}</span>
+                    {/* Executive Overview Grid: Focal Coverage Hero + 4 KPI Tiles */}
+                    <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-stretch no-print slide-up" style={{animationDelay: '0.06s'}}>
+                        {/* Primary Coverage Anchor */}
+                        <div className="lg:col-span-7 relative overflow-hidden bg-gradient-to-br from-white via-sky-50/75 to-indigo-50/55 rounded-2xl lg:rounded-3xl p-5 sm:p-6 lg:p-7 text-slate-900 border border-sky-200/80 shadow-sm flex flex-col justify-between gap-5">
+                            <div className="absolute -top-20 -left-16 w-56 h-56 bg-sky-200/25 rounded-full blur-3xl pointer-events-none"></div>
+                            <div className="relative flex items-center justify-between gap-4 sm:gap-6">
+                                <div className="space-y-1.5 min-w-0">
+                                    <div className="text-[11px] sm:text-xs font-bold text-sky-700">
+                                        مؤشر الأداء التدريبي <span aria-hidden="true">·</span> {ARABIC_MONTHS[selectedMonth - 1]} {selectedYear}
                                     </div>
-                                    <div className="flex gap-2">
-                                        <div className="text-center px-3.5 py-1.5 bg-sky-50/90 border border-sky-100 rounded-xl group-hover:bg-sky-100/70 transition-colors">
-                                            <div className="text-[10px] text-sky-700 font-bold">شهري</div>
-                                            <div className="font-black text-sm lg:text-base text-sky-800 tabular-nums">{r.coverageMonthGeneral}%</div>
-                                        </div>
-                                        <div className="text-center px-3.5 py-1.5 bg-indigo-50/90 border border-indigo-100 rounded-xl group-hover:bg-indigo-100/70 transition-colors">
-                                            <div className="text-[10px] text-indigo-700 font-bold">سنوي</div>
-                                            <div className="font-black text-sm lg:text-base text-indigo-800 tabular-nums">{r.coverageYearGeneral}%</div>
-                                        </div>
-                                    </div>
+                                    <h3 className="text-xl sm:text-2xl lg:text-3xl font-black tracking-tight text-slate-900 leading-snug" style={{textWrap: 'balance'}}>
+                                        التغطية العامة للتدريب
+                                    </h3>
+                                    <p className="text-slate-600 text-xs sm:text-sm font-medium leading-relaxed max-w-md">
+                                        نسبة العاملين الذين حضروا برامج تدريبية مسجلة خلال الشهر المحدد
+                                    </p>
                                 </div>
 
-                                <div className="space-y-6">
-                                    {/* Monthly Policies */}
-                                    <div>
-                                        <h4 className="text-xs font-bold text-slate-500 mb-3">
-                                            تفاصيل السياسات · {ARABIC_MONTHS[selectedMonth - 1]}
-                                        </h4>
-                                        <div className="space-y-3">
-                                            {r.monthlyPolicyDetails.length > 0 ? r.monthlyPolicyDetails.map(p => (
-                                                <div key={p.name}>
-                                                    <div className="flex justify-between items-end mb-1 text-xs">
-                                                        <span className="font-bold text-slate-700 truncate max-w-[70%]">{p.name}</span>
-                                                        <span className="font-bold text-sky-700 tabular-nums">{p.percentage}% <span className="text-slate-400 font-normal">({p.count})</span></span>
-                                                    </div>
-                                                    <div className="w-full progress-bg bg-slate-100 h-2 rounded-full overflow-hidden">
-                                                        <div className="h-full progress-fill bg-gradient-to-r from-sky-400 to-indigo-500 rounded-full transition-all duration-700" style={{ width: `${p.percentage}%` }}></div>
-                                                    </div>
-                                                </div>
-                                            )) : <div className="text-xs text-slate-400 text-center py-3 bg-slate-50/80 rounded-xl border border-slate-100">لا توجد تدريبات مسجلة هذا الشهر</div>}
-                                        </div>
+                                <div className="relative w-24 h-24 sm:w-32 sm:h-32 lg:w-36 lg:h-36 flex items-center justify-center shrink-0">
+                                    <svg className="w-full h-full transform -rotate-90" viewBox="0 0 120 120" aria-hidden="true">
+                                        <defs>
+                                            <linearGradient id="coverageRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                                                <stop offset="0%" stopColor="#0284c7" />
+                                                <stop offset="100%" stopColor="#4f46e5" />
+                                            </linearGradient>
+                                        </defs>
+                                        <circle cx="60" cy="60" r="50" stroke="#e2e8f0" strokeWidth="10" fill="rgba(255,255,255,0.9)" />
+                                        <circle
+                                            cx="60"
+                                            cy="60"
+                                            r="50"
+                                            stroke="url(#coverageRingGrad)"
+                                            strokeWidth="10"
+                                            fill="transparent"
+                                            strokeDasharray="314"
+                                            strokeDashoffset={314 - (314 * stats.generalCoverage) / 100}
+                                            className="transition-all duration-700 ease-out"
+                                            strokeLinecap="round"
+                                        />
+                                    </svg>
+                                    <div className="absolute inset-0 flex flex-col items-center justify-center">
+                                        <span className="text-2xl sm:text-3xl lg:text-4xl font-black text-slate-900 tabular-nums leading-none">
+                                            {stats.generalCoverage}%
+                                        </span>
+                                        <span className="text-[10px] font-bold text-slate-500 mt-1">شهرياً</span>
                                     </div>
                                 </div>
                             </div>
-                        ))}
-                    </div>
 
-                    {/* Training Statistics Table (Screen & Print) */}
-                    <div className="card p-4 lg:p-6 overflow-x-auto print:p-0 print:border-none print:shadow-none print:bg-transparent slide-up" style={{animationDelay: '0.3s'}}>
-                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4 no-print pb-3 border-b border-slate-100">
-                            <div>
-                                <h3 className="font-bold text-slate-800 text-base lg:text-lg">إحصائية تدريب السياسات (المستهدف والتغطية والنسبة)</h3>
-                                <p className="text-xs text-slate-400">المستهدف وعدد الحضور ونسب التغطية الشهرية والسنوية لكل فئة وسياسة وفقاً للخطة التدريبية لشهر {ARABIC_MONTHS[selectedMonth - 1]} {selectedYear}</p>
-                            </div>
-
-                            {/* Buttons to select/toggle inclusion of Monthly & Annual totals when printing */}
-                            <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-xs font-bold text-slate-500 whitespace-nowrap ml-1">إجماليات الطباعة:</span>
-
-                                {/* Button for Policy Totals */}
-                                <button 
-                                    type="button"
-                                    onClick={togglePolicyTotals}
-                                    title="تضمين أو إخفاء أعمدة إجمالي التغطية الشهري والسنوي للسياسات عند الطباعة"
-                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-sm ${
-                                        includePolicyTotals 
-                                            ? 'bg-blue-600 text-white hover:bg-blue-700 ring-2 ring-blue-300' 
-                                            : 'bg-slate-100 text-slate-500 hover:bg-slate-200 border border-slate-200'
-                                    }`}
-                                >
-                                    <span className={`w-4 h-4 rounded-md flex items-center justify-center text-[10px] ${includePolicyTotals ? 'bg-white/20 text-white font-black' : 'border border-slate-400'}`}>
-                                        {includePolicyTotals ? '✓' : ''}
-                                    </span>
-                                    <span>إجمالي السياسات (شهري وسنوي)</span>
-                                </button>
-
-                                {/* Button for Category Totals */}
-                                <button 
-                                    type="button"
-                                    onClick={toggleCategoryTotals}
-                                    title="تضمين أو إخفاء صفوف إجمالي التغطية الشهري والسنوي للفئات عند الطباعة"
-                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-sm ${
-                                        includeCategoryTotals 
-                                            ? 'bg-indigo-600 text-white hover:bg-indigo-700 ring-2 ring-indigo-300' 
-                                            : 'bg-slate-100 text-slate-500 hover:bg-slate-200 border border-slate-200'
-                                    }`}
-                                >
-                                    <span className={`w-4 h-4 rounded-md flex items-center justify-center text-[10px] ${includeCategoryTotals ? 'bg-white/20 text-white font-black' : 'border border-slate-400'}`}>
-                                        {includeCategoryTotals ? '✓' : ''}
-                                    </span>
-                                    <span>إجمالي الفئات (شهري وسنوي)</span>
-                                </button>
-
-                                {/* Master Toggle Button */}
-                                <button 
-                                    type="button"
-                                    onClick={toggleAllTotals}
-                                    title="تبديل كافة الإجماليات (السياسات والفئات) معاً"
-                                    className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-white border border-slate-300 hover:border-slate-400 text-slate-600 hover:bg-slate-50 transition-colors"
-                                >
-                                    {includePolicyTotals && includeCategoryTotals ? 'إلغاء تحديد الكل' : 'تحديد الكل'}
-                                </button>
-
-                                <span className="text-xs font-semibold px-2.5 py-1 bg-slate-100 text-slate-600 rounded-lg mr-auto md:mr-0">
-                                    عدد السياسات: {printTableData.rows.length}
+                            <div className="relative pt-3.5 border-t border-sky-200/60 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-semibold text-slate-600 tabular-nums">
+                                <span>
+                                    المتدربون هذا الشهر: <strong className="text-slate-900 font-extrabold">{stats.trainedThisMonthGeneral}</strong> من {stats.totalEmployees}
+                                </span>
+                                <span aria-hidden="true" className="text-slate-300">·</span>
+                                <span>
+                                    متبقي للتغطية: <strong className="text-slate-900 font-extrabold">{Math.max(0, stats.totalEmployees - stats.trainedThisMonthGeneral)}</strong> موظف
                                 </span>
                             </div>
                         </div>
 
+                        {/* 2x2 Responsive KPI Tiles */}
+                        <div className="lg:col-span-5 grid grid-cols-2 gap-3 sm:gap-4">
+                            <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-2.5 shadow-sm">
+                                <span className="text-xs font-bold text-slate-500">التغطية السنوية ({selectedYear})</span>
+                                <div>
+                                    <div className="text-2xl sm:text-3xl font-black text-indigo-700 tabular-nums leading-none">
+                                        {stats.annualCoverage}%
+                                    </div>
+                                    <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden mt-2.5">
+                                        <div className="h-full bg-indigo-600 rounded-full transition-all duration-700" style={{ width: `${stats.annualCoverage}%` }}></div>
+                                    </div>
+                                </div>
+                                <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                                    {stats.trainedThisYearGeneral} من {stats.totalEmployees} موظف
+                                </span>
+                            </div>
+
+                            <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-2.5 shadow-sm">
+                                <span className="text-xs font-bold text-slate-500">إجمالي العاملين</span>
+                                <div className="text-2xl sm:text-3xl font-black text-slate-900 tabular-nums leading-none">
+                                    {stats.totalEmployees}
+                                </div>
+                                <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                                    ضمن {(data.categories || []).length} فئات مستهدفة
+                                </span>
+                            </div>
+
+                            <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-2.5 shadow-sm">
+                                <span className="text-xs font-bold text-slate-500">جلسات {ARABIC_MONTHS[selectedMonth - 1]}</span>
+                                <div className="text-2xl sm:text-3xl font-black text-sky-700 tabular-nums leading-none">
+                                    {stats.sessionsThisMonth}
+                                </div>
+                                <span className="text-[11px] font-semibold text-slate-500">
+                                    جلسة تدريب مسجلة
+                                </span>
+                            </div>
+
+                            <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-2.5 shadow-sm">
+                                <span className="text-xs font-bold text-slate-500">السياسات المنجزة</span>
+                                <div className="text-2xl sm:text-3xl font-black text-emerald-700 tabular-nums leading-none">
+                                    {stats.trainedPoliciesMonthCount}
+                                </div>
+                                <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                                    {stats.plannedPoliciesMonthCount > 0
+                                        ? `من أصل ${stats.plannedPoliciesMonthCount} بالخطة`
+                                        : `خلال ${ARABIC_MONTHS[selectedMonth - 1]}`}
+                                </span>
+                            </div>
+                        </div>
+                    </section>
+
+                    {/* Category Performance Breakdown */}
+                    <section className="space-y-3.5 no-print slide-up" style={{animationDelay: '0.12s'}}>
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                                <h3 className="text-base lg:text-lg font-extrabold text-slate-900">أداء الفئات المستهدفة</h3>
+                                <p className="text-xs text-slate-500 font-medium">
+                                    نسب التغطية الشهرية والسنوية وتفاصيل السياسات لكل فئة
+                                </p>
+                            </div>
+
+                            {/* Interactive Segmented Category Filter */}
+                            {stats.results.length > 1 && (
+                                <div className="flex items-center gap-1 p-1 bg-slate-100/90 rounded-xl overflow-x-auto max-w-full">
+                                    <button
+                                        type="button"
+                                        onClick={() => setSelectedCategoryFilter("الكل")}
+                                        className={`px-3 py-1.5 min-h-[38px] rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                                            selectedCategoryFilter === "الكل"
+                                                ? "bg-white text-slate-900 shadow-sm"
+                                                : "text-slate-600 hover:text-slate-900"
+                                        }`}
+                                    >
+                                        الكل ({stats.results.length})
+                                    </button>
+                                    {stats.results.map(r => (
+                                        <button
+                                            key={r.cat}
+                                            type="button"
+                                            onClick={() => setSelectedCategoryFilter(r.cat)}
+                                            className={`px-3 py-1.5 min-h-[38px] rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                                                selectedCategoryFilter === r.cat
+                                                    ? "bg-white text-sky-700 shadow-sm"
+                                                    : "text-slate-600 hover:text-slate-900"
+                                            }`}
+                                        >
+                                            {r.cat}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        <div className={`grid grid-cols-1 gap-4 lg:gap-5 ${
+                            visibleCategoryResults.length === 1
+                                ? "md:grid-cols-1"
+                                : "md:grid-cols-2 xl:grid-cols-3"
+                        }`}>
+                            {visibleCategoryResults.map((r) => {
+                                const isExpanded = !!expandedCategories[r.cat];
+                                const visiblePolicies = isExpanded ? r.monthlyPolicyDetails : r.monthlyPolicyDetails.slice(0, 4);
+                                const hiddenCount = Math.max(0, r.monthlyPolicyDetails.length - 4);
+                                const barColorClass = r.coverageMonthGeneral >= 80
+                                    ? "from-emerald-500 to-sky-500"
+                                    : r.coverageMonthGeneral >= 40
+                                    ? "from-sky-500 to-indigo-500"
+                                    : "from-amber-400 to-sky-500";
+
+                                return (
+                                    <div key={r.cat} className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 shadow-sm hover:border-sky-200 transition-colors flex flex-col justify-between gap-4">
+                                        <div className="space-y-3.5">
+                                            {/* Header Row */}
+                                            <div className="flex items-start justify-between gap-3">
+                                                <div className="min-w-0">
+                                                    <h4 className="font-extrabold text-slate-900 text-base sm:text-lg truncate">{r.cat}</h4>
+                                                    <p className="text-xs text-slate-500 font-semibold tabular-nums mt-0.5">
+                                                        {r.trainedMonth} من {r.total} موظف هذا الشهر
+                                                    </p>
+                                                </div>
+
+                                                {/* Clean Unboxed Tabular Metrics */}
+                                                <div className="flex items-center gap-3 shrink-0 text-left">
+                                                    <div>
+                                                        <div className="text-[10px] font-bold text-slate-400">شهري</div>
+                                                        <div className="text-base sm:text-lg font-black text-sky-700 tabular-nums leading-tight">
+                                                            {r.coverageMonthGeneral}%
+                                                        </div>
+                                                    </div>
+                                                    <div className="w-px h-7 bg-slate-200"></div>
+                                                    <div>
+                                                        <div className="text-[10px] font-bold text-slate-400">سنوي</div>
+                                                        <div className="text-base sm:text-lg font-black text-indigo-700 tabular-nums leading-tight">
+                                                            {r.coverageYearGeneral}%
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            {/* Category Overall Monthly Bar */}
+                                            <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                                                <div
+                                                    className={`h-full bg-gradient-to-l ${barColorClass} rounded-full transition-all duration-700`}
+                                                    style={{ width: `${r.coverageMonthGeneral}%` }}
+                                                ></div>
+                                            </div>
+
+                                            {/* Monthly Policies Details */}
+                                            <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                                                <div className="flex items-center justify-between text-xs font-bold text-slate-500">
+                                                    <span>سياسات {ARABIC_MONTHS[selectedMonth - 1]}</span>
+                                                    <span className="tabular-nums text-slate-400">{r.monthlyPolicyDetails.length} سياسة</span>
+                                                </div>
+
+                                                {visiblePolicies.length > 0 ? (
+                                                    <div className="space-y-2.5">
+                                                        {visiblePolicies.map(p => (
+                                                            <div key={p.name}>
+                                                                <div className="flex justify-between items-baseline gap-2 mb-1 text-xs">
+                                                                    <span className="font-bold text-slate-700 truncate">{p.name}</span>
+                                                                    <span className="font-bold text-sky-700 tabular-nums shrink-0">
+                                                                        {p.percentage}% <span className="text-slate-400 font-medium">({p.count})</span>
+                                                                    </span>
+                                                                </div>
+                                                                <div className="w-full progress-bg bg-slate-100 h-1.5 rounded-full overflow-hidden">
+                                                                    <div
+                                                                        className="h-full progress-fill bg-gradient-to-r from-sky-400 to-indigo-500 rounded-full transition-all duration-700"
+                                                                        style={{ width: `${p.percentage}%` }}
+                                                                    ></div>
+                                                                </div>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                ) : (
+                                                    <div className="text-xs text-slate-400 text-center py-4 bg-slate-50/70 rounded-xl">
+                                                        لا توجد تدريبات مسجلة لهذه الفئة خلال {ARABIC_MONTHS[selectedMonth - 1]}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        {hiddenCount > 0 && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setExpandedCategories(prev => ({ ...prev, [r.cat]: !prev[r.cat] }))}
+                                                className="w-full min-h-[40px] text-xs font-bold text-sky-700 hover:text-sky-900 bg-sky-50/70 hover:bg-sky-100/70 rounded-xl transition-colors cursor-pointer"
+                                            >
+                                                {isExpanded ? "عرض عدد أقل" : `عرض باقي السياسات (+${hiddenCount})`}
+                                            </button>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </section>
+
+                    {/* Training Statistics Table (Mobile Cards + Desktop Full Table + Identical Print/Word Export) */}
+                    <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 lg:p-6 shadow-sm print:p-0 print:border-none print:shadow-none print:bg-transparent slide-up" style={{animationDelay: '0.18s'}}>
+                        <div className="flex flex-col gap-3.5 mb-4 no-print pb-4 border-b border-slate-100">
+                            <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+                                <div>
+                                    <h3 className="font-extrabold text-slate-900 text-base lg:text-lg">
+                                        إحصائية تدريب السياسات (المستهدف والتغطية والنسبة)
+                                    </h3>
+                                    <p className="text-xs text-slate-500 mt-0.5">
+                                        {ARABIC_MONTHS[selectedMonth - 1]} {selectedYear} <span aria-hidden="true">·</span> {printTableData.rows.length} سياسة
+                                    </p>
+                                </div>
+
+                                {/* Mobile View Mode Toggle */}
+                                <div className="flex md:hidden items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowMobileTable(prev => !prev)}
+                                        className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold bg-sky-50 text-sky-700 border border-sky-200 w-full cursor-pointer"
+                                    >
+                                        {showMobileTable ? "العودة لعرض بطاقات الهاتف" : "عرض الجدول الكامل"}
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Print Totals Controls */}
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-bold text-slate-500 whitespace-nowrap">إجماليات الطباعة:</span>
+
+                                <button
+                                    type="button"
+                                    onClick={togglePolicyTotals}
+                                    title="تضمين أو إخفاء أعمدة إجمالي التغطية الشهري والسنوي للسياسات عند الطباعة"
+                                    className={`inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                                        includePolicyTotals
+                                            ? 'bg-sky-600 text-white hover:bg-sky-700'
+                                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                    }`}
+                                >
+                                    <span>{includePolicyTotals ? '✓' : '+'}</span>
+                                    <span>إجمالي السياسات</span>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={toggleCategoryTotals}
+                                    title="تضمين أو إخفاء صفوف إجمالي التغطية الشهري والسنوي للفئات عند الطباعة"
+                                    className={`inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                                        includeCategoryTotals
+                                            ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                    }`}
+                                >
+                                    <span>{includeCategoryTotals ? '✓' : '+'}</span>
+                                    <span>إجمالي الفئات</span>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={toggleAllTotals}
+                                    title="تبديل كافة الإجماليات (السياسات والفئات) معاً"
+                                    className="px-3 min-h-[38px] rounded-xl text-xs font-bold bg-white border border-slate-200 hover:border-slate-300 text-slate-600 hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+                                >
+                                    {includePolicyTotals && includeCategoryTotals ? 'إلغاء الكل' : 'تحديد الكل'}
+                                </button>
+                            </div>
+
+                            {/* Mobile Search Input */}
+                            {!showMobileTable && printTableData.rows.length > 0 && (
+                                <div className="md:hidden">
+                                    <input
+                                        type="text"
+                                        value={mobilePolicySearch}
+                                        onChange={e => setMobilePolicySearch(e.target.value)}
+                                        placeholder="ابحث باسم السياسة..."
+                                        className="input-base text-xs py-2.5 px-3.5 min-h-[44px] bg-slate-50/70"
+                                    />
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Mobile-Optimized Policy Cards View (Hidden on Desktop & Print) */}
+                        {!showMobileTable && (
+                            <div className="md:hidden no-print space-y-3">
+                                {filteredMobilePolicyRows.map((row, idx) => (
+                                    <div key={idx} className="border border-slate-200/80 rounded-xl p-3.5 bg-slate-50/40 space-y-3">
+                                        <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-200/70">
+                                            <h4 className="font-extrabold text-slate-900 text-sm leading-snug">{row.policy}</h4>
+                                            {includePolicyTotals && (
+                                                <div className="flex items-center gap-2.5 shrink-0 text-left tabular-nums">
+                                                    <div>
+                                                        <div className="text-[10px] font-bold text-slate-400">شهري</div>
+                                                        <div className="text-xs font-black text-sky-700">
+                                                            {row.policyMonthTotal.target > 0 || row.policyMonthTotal.trained > 0 ? `${row.policyMonthTotal.rate}%` : '-'}
+                                                        </div>
+                                                    </div>
+                                                    <div className="w-px h-6 bg-slate-200"></div>
+                                                    <div>
+                                                        <div className="text-[10px] font-bold text-slate-400">سنوي</div>
+                                                        <div className="text-xs font-black text-indigo-700">
+                                                            {row.policyYearTotal.target > 0 || row.policyYearTotal.trained > 0 ? `${row.policyYearTotal.rate}%` : '-'}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        <div className="grid grid-cols-2 gap-2">
+                                            {printTableData.categoriesToPrint.map(cat => {
+                                                const cov = row.catCoverage[cat];
+                                                const isActive = cov && cov.trained > 0;
+                                                return (
+                                                    <div key={cat} className="bg-white rounded-lg px-2.5 py-2 border border-slate-100">
+                                                        <div className="text-[11px] font-bold text-slate-600 truncate">{cat}</div>
+                                                        {isActive ? (
+                                                            <div className="flex items-baseline justify-between mt-1 tabular-nums">
+                                                                <span className="text-sm font-black text-slate-900">{cov.rate}%</span>
+                                                                <span className="text-[10px] font-semibold text-slate-500">
+                                                                    {cov.trained} / {cov.planned ? cov.target : cov.totalInCat}
+                                                                </span>
+                                                            </div>
+                                                        ) : (
+                                                            <div className="text-[10px] font-medium text-slate-400 mt-1">
+                                                                {cov?.planned ? `مخططة (0/${cov.target})` : "غير مدرجة"}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                ))}
+
+                                {filteredMobilePolicyRows.length === 0 && (
+                                    <div className="text-center py-8 text-xs font-bold text-slate-400 bg-slate-50 rounded-xl">
+                                        {printTableData.rows.length === 0
+                                            ? "لا توجد بيانات تدريب أو خطة لهذا الشهر"
+                                            : "لا توجد سياسات مطابقة لبحثك"}
+                                    </div>
+                                )}
+
+                                {/* Mobile Category Totals Summary Card */}
+                                {printTableData.rows.length > 0 && includeCategoryTotals && (
+                                    <div className="border border-sky-200/80 rounded-xl p-3.5 bg-sky-50/50 space-y-2.5">
+                                        <div className="text-xs font-extrabold text-sky-900">إجمالي التغطية للفئات</div>
+                                        <div className="divide-y divide-sky-100">
+                                            {printTableData.categoriesToPrint.map(cat => {
+                                                const mSum = printTableData.catMonthSummary[cat] || { target: 0, trained: 0, rate: 0 };
+                                                const ySum = printTableData.catYearSummary[cat] || { target: 0, trained: 0, rate: 0 };
+                                                return (
+                                                    <div key={cat} className="py-2 flex items-center justify-between gap-2 text-xs tabular-nums">
+                                                        <span className="font-bold text-slate-800">{cat}</span>
+                                                        <div className="flex items-center gap-3">
+                                                            <span className="text-sky-800 font-bold">شهري: {mSum.rate}% ({mSum.trained}/{mSum.target})</span>
+                                                            <span className="text-indigo-800 font-bold">سنوي: {ySum.rate}%</span>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        <div className={`${showMobileTable ? 'block' : 'hidden md:block'} print:block overflow-x-auto`}>
                         <table className="print-table w-full">
                             <thead>
                                 <tr>
@@ -2555,6 +2940,7 @@
                                 </tr>
                             </tfoot>
                         </table>
+                        </div>
                     </div>
                 </div>
             );
