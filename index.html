@@ -869,6 +869,28 @@
             return Array.from(set).sort((a, b) => a - b);
         };
 
+        const normalizeCenterTrainingDays = (rawDays) => {
+            const set = new Set();
+            if (Array.isArray(rawDays)) {
+                rawDays.forEach(item => {
+                    const n = parseInt(String(item).trim(), 10);
+                    if (!Number.isNaN(n) && n >= 0 && n <= 6) set.add(n);
+                });
+            } else if (typeof rawDays === 'string' && rawDays.trim()) {
+                rawDays.split(',').forEach(part => {
+                    const n = parseInt(part.trim(), 10);
+                    if (!Number.isNaN(n) && n >= 0 && n <= 6) set.add(n);
+                });
+            }
+            return Array.from(set).sort((a, b) => a - b);
+        };
+
+        const formatTrainingDaysSummary = (days = []) => {
+            const normalized = normalizeCenterTrainingDays(days);
+            if (normalized.length === 0 || normalized.length === 7) return "كل أيام الشهر";
+            return ARABIC_WEEKDAYS.filter(d => normalized.includes(d.id)).map(d => d.label).join('، ');
+        };
+
         const getAllowedDatesInMonth = (year, month, visitDays = []) => {
             const y = parseInt(year, 10);
             const m = parseInt(month, 10);
@@ -8855,7 +8877,7 @@
             );
         };
 
-        const SettingsPage = ({ data, refreshData, currentCenter, centers = [], onSelectCenter, onOpenCenterLogin, onDeleteCenter, onAddCenter }) => {
+        const SettingsPage = ({ data, refreshData, currentCenter, centers = [], onSelectCenter, onOpenCenterLogin, onDeleteCenter, onAddCenter, onUpdateCenterTrainingDays }) => {
             const getSetting = (type, defaultVal) => {
                 const s = data?.settings?.slice().reverse().find(item => item.Type === type);
                 return s !== undefined ? s.Value : defaultVal;
@@ -8882,6 +8904,9 @@
             // Multi-Center management states
             const [newCenterName, setNewCenterName] = useState("");
             const [isAddingCenter, setIsAddingCenter] = useState(false);
+            const [editingCenterDaysName, setEditingCenterDaysName] = useState(null);
+            const [editingCenterDaysDraft, setEditingCenterDaysDraft] = useState([]);
+            const [isSavingCenterDays, setIsSavingCenterDays] = useState(false);
             const [centerToDelete, setCenterToDelete] = useState(null);
             const [isDeletingCenter, setIsDeletingCenter] = useState(false);
 
@@ -8889,8 +8914,6 @@
             const [icManagerName, setIcManagerName] = useState(getSetting('IC_Manager_Name', 'د/ محمود رمضان عبدالسميع'));
             const [hospitalManagerTitle, setHospitalManagerTitle] = useState(getSetting('Hospital_Manager_Title', 'مدير عام المستشفى'));
             const [hospitalManagerName, setHospitalManagerName] = useState(getSetting('Hospital_Manager_Name', 'أ.د/ أحمد عبدالحميد'));
-            const [selectedVisitDays, setSelectedVisitDays] = useState(() => getVisitDaysFromSettings(data?.settings));
-            const [isSavingVisitDays, setIsSavingVisitDays] = useState(false);
 
             useEffect(() => {
                 setHospitalNameInput(getSetting('Hospital_Name', currentCenter || 'مستشفى المنيا الجامعى للعيون'));
@@ -8900,7 +8923,6 @@
                 setIcManagerName(getSetting('IC_Manager_Name', 'د/ محمود رمضان عبدالسميع'));
                 setHospitalManagerTitle(getSetting('Hospital_Manager_Title', 'مدير عام المستشفى'));
                 setHospitalManagerName(getSetting('Hospital_Manager_Name', 'أ.د/ أحمد عبدالحميد'));
-                setSelectedVisitDays(getVisitDaysFromSettings(data?.settings));
             }, [data?.settings, currentCenter]);
 
             useEffect(() => {
@@ -9174,53 +9196,59 @@
                 finally { setIsProcessing(false); }
             };
 
-            const toggleVisitDay = (dayId) => {
-                setSelectedVisitDays(prev => (
+            const effectiveCenters = (centers && centers.length > 0) ? centers : (data?.centers || []);
+            const activeCenterName = currentCenter || data?.currentCenter || hospitalName;
+
+            const startEditingCenterDays = (centerObj) => {
+                const isActive = centerObj.Name === activeCenterName;
+                const currentDays = Array.isArray(centerObj.trainingDays)
+                    ? normalizeCenterTrainingDays(centerObj.trainingDays)
+                    : (isActive ? getVisitDaysFromSettings(data?.settings) : []);
+                setEditingCenterDaysName(centerObj.Name);
+                setEditingCenterDaysDraft(currentDays);
+            };
+
+            const toggleEditingCenterDay = (dayId) => {
+                setEditingCenterDaysDraft(prev => (
                     prev.includes(dayId)
                         ? prev.filter(id => id !== dayId)
                         : [...prev, dayId].sort((a, b) => a - b)
                 ));
             };
 
-            const currentMonthPreviewDates = useMemo(() => {
-                const now = new Date();
-                return getAllowedDatesInMonth(now.getFullYear(), now.getMonth() + 1, selectedVisitDays);
-            }, [selectedVisitDays]);
-
-            const handleSaveVisitDays = async (overrideDays = null) => {
-                const daysToSave = Array.isArray(overrideDays) ? overrideDays : selectedVisitDays;
-                setIsSavingVisitDays(true);
+            const handleSaveCenterDays = async (centerName, overrideDays = null) => {
+                const daysToSave = normalizeCenterTrainingDays(Array.isArray(overrideDays) ? overrideDays : editingCenterDaysDraft);
+                setIsSavingCenterDays(true);
                 try {
-                    const res = await runServer('saveVisitDays', daysToSave);
-                    const summary = res?._visitDaysUpdateSummary;
-                    if (res && res._visitDaysUpdateSummary) {
-                        const cleanRes = { ...res };
-                        delete cleanRes._visitDaysUpdateSummary;
-                        refreshData(cleanRes);
+                    let summary = null;
+                    if (onUpdateCenterTrainingDays) {
+                        summary = await onUpdateCenterTrainingDays(centerName, daysToSave);
                     } else {
-                        refreshData(res);
+                        const res = await runServer('saveVisitDays', { center: centerName, trainingDays: daysToSave });
+                        summary = res?._visitDaysUpdateSummary || null;
+                        if (centerName === activeCenterName && res) {
+                            const cleanRes = { ...res };
+                            delete cleanRes._visitDaysUpdateSummary;
+                            refreshData(cleanRes);
+                        }
                     }
-                    setSelectedVisitDays(daysToSave);
-
+                    setEditingCenterDaysName(null);
                     if (daysToSave.length === 0 || daysToSave.length === 7) {
-                        showToast("تم حفظ الإعداد — جميع أيام الشهر متاحة الآن");
+                        showToast(`تم حفظ أيام التدريب لمركز "${centerName}" — كل أيام الشهر متاحة الآن`);
                     } else if (summary && (summary.updatedPlansCount > 0 || summary.updatedLogsCount > 0)) {
                         const parts = [];
                         if (summary.updatedPlansCount > 0) parts.push(`${summary.updatedPlansCount} بند خطة`);
                         if (summary.updatedLogsCount > 0) parts.push(`${summary.updatedLogsCount} سجل تدريب`);
                         showToast(`تم حفظ أيام التدريب وتحديث ${parts.join(' و ')} إلى أقرب يوم تدريب`);
                     } else {
-                        showToast("تم حفظ أيام التدريب بنجاح (جميع التواريخ المحفوظة مطابقة بالفعل)");
+                        showToast(`تم حفظ أيام التدريب لمركز "${centerName}" بنجاح`);
                     }
                 } catch (e) {
                     showToast(e.message || "حدث خطأ أثناء حفظ أيام التدريب", "error");
                 } finally {
-                    setIsSavingVisitDays(false);
+                    setIsSavingCenterDays(false);
                 }
             };
-
-            const effectiveCenters = (centers && centers.length > 0) ? centers : (data?.centers || []);
-            const activeCenterName = currentCenter || data?.currentCenter || hospitalName;
 
             const handleCreateCenterInSettings = async (e) => {
                 if (e) e.preventDefault();
@@ -9489,101 +9517,6 @@
                                 </div>
                             </div>
 
-                            {/* Training Days (أيام التدريب الأسبوعية) Card */}
-                            <div className="card p-6 lg:p-8 space-y-5 md:col-span-2 border-sky-200/80 bg-gradient-to-l from-white via-sky-50/45 to-white">
-                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                                    <div>
-                                        <h4 className="font-bold text-slate-800 flex items-center gap-2 text-base lg:text-lg">
-                                            <Icons.Plan />
-                                            <span>أيام التدريب الأسبوعية (تصفية أيام الشهر)</span>
-                                        </h4>
-                                        <p className="text-xs text-slate-500 mt-1">
-                                            حدد أيام التدريب المطلوبة لتظهر هذه الأيام فقط من كل شهر عند إعداد الخطة السنوية أو تسجيل التدريب.
-                                        </p>
-                                    </div>
-                                    <span className="text-xs font-bold text-sky-700 bg-sky-50 border border-sky-200/80 px-3 py-1.5 rounded-xl self-start sm:self-auto whitespace-nowrap tabular-nums">
-                                        {selectedVisitDays.length > 0 && selectedVisitDays.length < 7
-                                            ? `محدد ${selectedVisitDays.length} يوم · ${currentMonthPreviewDates.length} أيام هذا الشهر`
-                                            : "كل أيام الشهر متاحة"}
-                                    </span>
-                                </div>
-
-                                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
-                                    {ARABIC_WEEKDAYS.map(day => {
-                                        const isChecked = selectedVisitDays.includes(day.id);
-                                        return (
-                                            <label
-                                                key={day.id}
-                                                className={`cursor-pointer select-none rounded-xl border p-3 flex items-center justify-center gap-2 transition-all duration-200 font-bold text-sm ${
-                                                    isChecked
-                                                        ? 'bg-sky-50 border-sky-400 text-sky-800 shadow-sm ring-2 ring-sky-200/70'
-                                                        : 'bg-white/90 border-slate-200 text-slate-600 hover:border-sky-200 hover:bg-sky-50/30'
-                                                }`}
-                                            >
-                                                <input
-                                                    type="checkbox"
-                                                    checked={isChecked}
-                                                    onChange={() => toggleVisitDay(day.id)}
-                                                    className="w-4 h-4 rounded accent-sky-600 cursor-pointer shrink-0"
-                                                />
-                                                <span>{day.label}</span>
-                                            </label>
-                                        );
-                                    })}
-                                </div>
-
-                                {/* Live Preview of Matching Days in Current Month */}
-                                <div className="bg-white/90 border border-slate-200/80 rounded-xl p-3.5 space-y-2">
-                                    <div className="flex items-center justify-between text-xs font-bold text-slate-600">
-                                        <span>
-                                            الأيام التي ستظهر في شهر {ARABIC_MONTHS[new Date().getMonth()]} {new Date().getFullYear()}:
-                                        </span>
-                                        <span className="text-sky-700 tabular-nums">{currentMonthPreviewDates.length} يوم</span>
-                                    </div>
-                                    {selectedVisitDays.length > 0 && selectedVisitDays.length < 7 ? (
-                                        <div className="flex flex-wrap gap-1.5">
-                                            {currentMonthPreviewDates.map(item => (
-                                                <span
-                                                    key={item.date}
-                                                    className="px-2.5 py-1 rounded-lg bg-sky-50/90 border border-sky-200/70 text-sky-800 text-[11px] font-bold tabular-nums"
-                                                >
-                                                    {item.label}
-                                                </span>
-                                            ))}
-                                        </div>
-                                    ) : (
-                                        <p className="text-xs text-slate-500">
-                                            لم يتم تقييد أيام محددة — ستظهر جميع أيام الشهر (1 إلى {currentMonthPreviewDates.length}).
-                                        </p>
-                                    )}
-                                </div>
-
-                                <div className="bg-sky-50/70 border border-sky-200/70 rounded-xl p-3 text-xs text-sky-900 leading-relaxed">
-                                    <strong>ملاحظة التحديث التلقائي:</strong> عند تعديل وحفظ أيام التدريب، يتم تغيير جميع التواريخ المحفوظة مسبقاً (في الخطة السنوية وسجلات التدريب لهذا المركز) تلقائياً إلى <strong>أقرب يوم تدريب محدد</strong> من اليوم المحفوظ داخل نفس الشهر.
-                                </div>
-
-                                <div className="flex flex-col sm:flex-row gap-2.5">
-                                    <button
-                                        type="button"
-                                        onClick={() => handleSaveVisitDays()}
-                                        disabled={isSavingVisitDays}
-                                        className="btn-primary flex-1 text-xs lg:text-sm py-2.5"
-                                    >
-                                        {isSavingVisitDays ? <Icons.Loading /> : <Icons.Check />}
-                                        <span>{isSavingVisitDays ? "جاري الحفظ وتحديث التواريخ..." : "حفظ أيام التدريب وتحديث التواريخ المحفوظة"}</span>
-                                    </button>
-                                    {selectedVisitDays.length > 0 && (
-                                        <button
-                                            type="button"
-                                            onClick={() => handleSaveVisitDays([])}
-                                            disabled={isSavingVisitDays}
-                                            className="btn-secondary text-xs lg:text-sm py-2.5 px-4"
-                                        >
-                                            إظهار كل أيام الشهر
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
                             {/* Dual Logos Management Card */}
                             <div className="card p-6 lg:p-8 space-y-6 md:col-span-2">
                                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
@@ -9982,7 +9915,7 @@
                                     <div className="bg-indigo-100 p-2 rounded-lg"><Icons.Building size={20} /></div>
                                     <div>
                                         <h4 className="font-bold text-base lg:text-lg">إضافة مركز طبي / مستشفى جديد</h4>
-                                        <p className="text-xs text-slate-400">كل مركز يمتلك قاعدة موظفين وخطط وسجلات مستقلة تماماً</p>
+                                        <p className="text-xs text-slate-400">كل مركز يمتلك قاعدة موظفين وخطط وسجلات وأيام تدريب مستقلة تماماً</p>
                                     </div>
                                 </div>
                                 <form onSubmit={handleCreateCenterInSettings} className="flex flex-col sm:flex-row gap-3">
@@ -10017,6 +9950,11 @@
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     {effectiveCenters.map(centerObj => {
                                         const isActive = centerObj.Name === activeCenterName;
+                                        const centerDays = Array.isArray(centerObj.trainingDays)
+                                            ? normalizeCenterTrainingDays(centerObj.trainingDays)
+                                            : (isActive ? getVisitDaysFromSettings(data?.settings) : []);
+                                        const isEditingDays = editingCenterDaysName === centerObj.Name;
+                                        const orderedDayLabels = ARABIC_WEEKDAYS.filter(d => centerDays.includes(d.id));
                                         return (
                                             <div
                                                 key={centerObj.ID || centerObj.Name}
@@ -10026,25 +9964,129 @@
                                                         : 'border-slate-100 bg-white hover:border-indigo-200 hover:shadow-sm'
                                                 }`}
                                             >
-                                                <div className="flex items-start justify-between gap-3">
-                                                    <div className="flex items-center gap-3 min-w-0">
-                                                        <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
-                                                            isActive ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-500'
-                                                        }`}>
-                                                            <Icons.Building size={20} />
-                                                        </div>
-                                                        <div className="min-w-0">
-                                                            <h5 className="font-bold text-slate-800 text-sm truncate">{centerObj.Name}</h5>
-                                                            <div className="flex items-center gap-3 text-[11px] text-slate-500 font-semibold mt-1">
-                                                                <span>👥 {centerObj.employeesCount ?? 0} موظف</span>
-                                                                <span>📋 {centerObj.sessionsCount ?? 0} جلسة</span>
+                                                <div className="space-y-3">
+                                                    <div className="flex items-start justify-between gap-3">
+                                                        <div className="flex items-center gap-3 min-w-0">
+                                                            <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                                                                isActive ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-500'
+                                                            }`}>
+                                                                <Icons.Building size={20} />
+                                                            </div>
+                                                            <div className="min-w-0">
+                                                                <h5 className="font-bold text-slate-800 text-sm truncate">{centerObj.Name}</h5>
+                                                                <div className="flex items-center gap-3 text-[11px] text-slate-500 font-semibold mt-1 tabular-nums">
+                                                                    <span>{centerObj.employeesCount ?? 0} موظف</span>
+                                                                    <span aria-hidden="true">·</span>
+                                                                    <span>{centerObj.sessionsCount ?? 0} جلسة</span>
+                                                                </div>
                                                             </div>
                                                         </div>
+                                                        {isActive && (
+                                                            <span className="bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold px-2.5 py-1 rounded-full shrink-0">
+                                                                نشط حالياً
+                                                            </span>
+                                                        )}
                                                     </div>
-                                                    {isActive && (
-                                                        <span className="bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold px-2.5 py-1 rounded-full shrink-0">
-                                                            نشط حالياً
-                                                        </span>
+
+                                                    {/* Center Training Days Box */}
+                                                    {!isEditingDays ? (
+                                                        <div className="bg-sky-50/60 border border-sky-200/75 rounded-xl p-3 space-y-2">
+                                                            <div className="flex items-center justify-between gap-2">
+                                                                <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                                                                    <Icons.Plan />
+                                                                    <span>أيام التدريب</span>
+                                                                </span>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => startEditingCenterDays(centerObj)}
+                                                                    className="text-[11px] font-bold text-sky-700 hover:text-sky-900 bg-white hover:bg-sky-100/70 border border-sky-200 px-2.5 py-1 rounded-lg transition-all flex items-center gap-1"
+                                                                >
+                                                                    <Icons.Edit />
+                                                                    <span>تعديل أيام التدريب</span>
+                                                                </button>
+                                                            </div>
+                                                            {orderedDayLabels.length > 0 && orderedDayLabels.length < 7 ? (
+                                                                <div className="flex flex-wrap gap-1.5">
+                                                                    {orderedDayLabels.map(day => (
+                                                                        <span
+                                                                            key={day.id}
+                                                                            className="px-2 py-0.5 rounded-md bg-white border border-sky-200/90 text-sky-800 text-[11px] font-bold"
+                                                                        >
+                                                                            {day.label}
+                                                                        </span>
+                                                                    ))}
+                                                                </div>
+                                                            ) : (
+                                                                <p className="text-[11px] font-semibold text-slate-500">
+                                                                    كل أيام الشهر متاحة للتدريب
+                                                                </p>
+                                                            )}
+                                                        </div>
+                                                    ) : (
+                                                        <div className="bg-sky-50/90 border border-sky-300 rounded-xl p-3.5 space-y-3">
+                                                            <div className="flex items-center justify-between gap-2">
+                                                                <span className="text-xs font-bold text-sky-900">تعديل أيام التدريب للمركز</span>
+                                                                <span className="text-[11px] font-bold text-sky-700">
+                                                                    {formatTrainingDaysSummary(editingCenterDaysDraft)}
+                                                                </span>
+                                                            </div>
+                                                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                                                                {ARABIC_WEEKDAYS.map(day => {
+                                                                    const isChecked = editingCenterDaysDraft.includes(day.id);
+                                                                    return (
+                                                                        <label
+                                                                            key={day.id}
+                                                                            className={`cursor-pointer select-none rounded-lg border px-2 py-1.5 flex items-center justify-center gap-1.5 text-xs font-bold transition-all ${
+                                                                                isChecked
+                                                                                    ? 'bg-sky-600 border-sky-600 text-white shadow-sm'
+                                                                                    : 'bg-white border-slate-200 text-slate-600 hover:border-sky-300'
+                                                                            }`}
+                                                                        >
+                                                                            <input
+                                                                                type="checkbox"
+                                                                                checked={isChecked}
+                                                                                onChange={() => toggleEditingCenterDay(day.id)}
+                                                                                disabled={isSavingCenterDays}
+                                                                                className="w-3.5 h-3.5 rounded accent-sky-600 cursor-pointer shrink-0"
+                                                                            />
+                                                                            <span>{day.label}</span>
+                                                                        </label>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                            <p className="text-[11px] text-sky-800/90 leading-relaxed">
+                                                                يتم تحديث تواريخ الخطة وسجلات هذا المركز تلقائياً إلى أقرب يوم تدريب محدد.
+                                                            </p>
+                                                            <div className="flex flex-wrap items-center gap-2">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleSaveCenterDays(centerObj.Name)}
+                                                                    disabled={isSavingCenterDays}
+                                                                    className="btn-primary flex-1 py-2 text-xs font-bold"
+                                                                >
+                                                                    {isSavingCenterDays ? <Icons.Loading /> : <Icons.Check />}
+                                                                    <span>{isSavingCenterDays ? "جاري الحفظ..." : "حفظ أيام التدريب"}</span>
+                                                                </button>
+                                                                {editingCenterDaysDraft.length > 0 && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleSaveCenterDays(centerObj.Name, [])}
+                                                                        disabled={isSavingCenterDays}
+                                                                        className="btn-secondary py-2 px-3 text-xs font-bold"
+                                                                    >
+                                                                        كل الأيام
+                                                                    </button>
+                                                                )}
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setEditingCenterDaysName(null)}
+                                                                    disabled={isSavingCenterDays}
+                                                                    className="btn-secondary py-2 px-3 text-xs font-bold"
+                                                                >
+                                                                    إلغاء
+                                                                </button>
+                                                            </div>
+                                                        </div>
                                                     )}
                                                 </div>
 
@@ -10616,11 +10658,15 @@
             );
         };
 
-        const CenterLoginPage = ({ centers = [], currentCenter = "", onSelectCenter, onAddCenter, onDeleteCenter, onCloseIfActive, isLoading = false }) => {
+        const CenterLoginPage = ({ centers = [], currentCenter = "", onSelectCenter, onAddCenter, onDeleteCenter, onUpdateCenterTrainingDays, onCloseIfActive, isLoading = false }) => {
             const showToast = useToast();
             const [search, setSearch] = useState("");
             const [newCenterName, setNewCenterName] = useState("");
+            const [newCenterTrainingDays, setNewCenterTrainingDays] = useState([]);
             const [isAdding, setIsAdding] = useState(false);
+            const [editingCenterDaysName, setEditingCenterDaysName] = useState(null);
+            const [editingCenterDaysDraft, setEditingCenterDaysDraft] = useState([]);
+            const [isSavingCenterDays, setIsSavingCenterDays] = useState(false);
             const [centerToDelete, setCenterToDelete] = useState(null);
             const [isDeleting, setIsDeleting] = useState(false);
             const [showTursoImport, setShowTursoImport] = useState(false);
@@ -10631,15 +10677,62 @@
                 return centers.filter(c => (c.Name || "").toLowerCase().includes(q));
             }, [centers, search]);
 
+            const toggleNewCenterDay = (dayId) => {
+                setNewCenterTrainingDays(prev => (
+                    prev.includes(dayId)
+                        ? prev.filter(id => id !== dayId)
+                        : [...prev, dayId].sort((a, b) => a - b)
+                ));
+            };
+
+            const startEditingCenterDays = (centerObj) => {
+                setEditingCenterDaysName(centerObj.Name);
+                setEditingCenterDaysDraft(normalizeCenterTrainingDays(centerObj.trainingDays));
+            };
+
+            const toggleEditingCenterDay = (dayId) => {
+                setEditingCenterDaysDraft(prev => (
+                    prev.includes(dayId)
+                        ? prev.filter(id => id !== dayId)
+                        : [...prev, dayId].sort((a, b) => a - b)
+                ));
+            };
+
+            const handleSaveCenterDays = async (centerName, overrideDays = null) => {
+                const daysToSave = normalizeCenterTrainingDays(Array.isArray(overrideDays) ? overrideDays : editingCenterDaysDraft);
+                setIsSavingCenterDays(true);
+                try {
+                    const summary = onUpdateCenterTrainingDays
+                        ? await onUpdateCenterTrainingDays(centerName, daysToSave)
+                        : null;
+                    setEditingCenterDaysName(null);
+                    if (daysToSave.length === 0 || daysToSave.length === 7) {
+                        showToast(`تم حفظ أيام التدريب لمركز "${centerName}" — كل أيام الشهر متاحة الآن`);
+                    } else if (summary && (summary.updatedPlansCount > 0 || summary.updatedLogsCount > 0)) {
+                        const parts = [];
+                        if (summary.updatedPlansCount > 0) parts.push(`${summary.updatedPlansCount} بند خطة`);
+                        if (summary.updatedLogsCount > 0) parts.push(`${summary.updatedLogsCount} سجل تدريب`);
+                        showToast(`تم حفظ أيام التدريب وتحديث ${parts.join(' و ')} إلى أقرب يوم تدريب`);
+                    } else {
+                        showToast(`تم حفظ أيام التدريب لمركز "${centerName}" بنجاح`);
+                    }
+                } catch (err) {
+                    showToast(err.message || "حدث خطأ أثناء حفظ أيام التدريب", "error");
+                } finally {
+                    setIsSavingCenterDays(false);
+                }
+            };
+
             const handleCreateCenter = async (e) => {
                 if (e) e.preventDefault();
                 const clean = newCenterName.trim();
                 if (!clean) return showToast("يرجى إدخال اسم المركز الطبي", "error");
                 setIsAdding(true);
                 try {
-                    await onAddCenter(clean);
+                    await onAddCenter(clean, newCenterTrainingDays);
                     setNewCenterName("");
-                    showToast(`تمت إضافة المركز "${clean}" بنجاح`);
+                    setNewCenterTrainingDays([]);
+                    showToast(`تمت إضافة المركز "${clean}" وحفظ أيام التدريب بنجاح`);
                     await onSelectCenter(clean);
                 } catch (err) {
                     showToast(err.message || "فشل إضافة المركز", "error");
@@ -10674,7 +10767,7 @@
                                 <div>
                                     <h1 className="text-xl lg:text-2xl font-black text-slate-900" style={{textWrap: 'balance'}}>اختيار وتبديل المراكز الطبية</h1>
                                     <p className="text-xs lg:text-sm text-slate-500 font-semibold mt-1">
-                                        اختر المركز للدخول إلى بياناته المعزولة أو أضف مركزاً جديداً
+                                        اختر المركز للدخول إلى بياناته المعزولة أو أضف مركزاً جديداً وحدد أيام التدريب الخاصة به
                                     </p>
                                 </div>
                             </div>
@@ -10701,27 +10794,65 @@
                         </div>
 
                         {/* Add Center Form */}
-                        <div className="card p-6 space-y-3">
+                        <div className="card p-6 space-y-4">
                             <h2 className="text-sm font-black text-slate-800">
                                 تسجيل مركز أو مستشفى جديد
                             </h2>
-                            <form onSubmit={handleCreateCenter} className="flex flex-col sm:flex-row gap-3">
-                                <input
-                                    type="text"
-                                    value={newCenterName}
-                                    onChange={e => setNewCenterName(e.target.value)}
-                                    placeholder="اكتب اسم المستشفى أو المركز الطبي الجديد..."
-                                    className="input-base text-sm flex-1"
-                                    disabled={isAdding || isLoading}
-                                />
-                                <button
-                                    type="submit"
-                                    disabled={isAdding || isLoading || !newCenterName.trim()}
-                                    className="btn-primary px-6 py-3 text-xs font-bold whitespace-nowrap"
-                                >
-                                    {isAdding ? <Icons.Loading /> : <Icons.Plus />}
-                                    <span>إضافة والدخول للمركز</span>
-                                </button>
+                            <form onSubmit={handleCreateCenter} className="space-y-4">
+                                <div className="flex flex-col sm:flex-row gap-3">
+                                    <input
+                                        type="text"
+                                        value={newCenterName}
+                                        onChange={e => setNewCenterName(e.target.value)}
+                                        placeholder="اكتب اسم المستشفى أو المركز الطبي الجديد..."
+                                        className="input-base text-sm flex-1"
+                                        disabled={isAdding || isLoading}
+                                    />
+                                    <button
+                                        type="submit"
+                                        disabled={isAdding || isLoading || !newCenterName.trim()}
+                                        className="btn-primary px-6 py-3 text-xs font-bold whitespace-nowrap"
+                                    >
+                                        {isAdding ? <Icons.Loading /> : <Icons.Plus />}
+                                        <span>إضافة والدخول للمركز</span>
+                                    </button>
+                                </div>
+
+                                <div className="bg-slate-50/80 border border-slate-200/80 rounded-2xl p-3.5 space-y-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                                            <Icons.Plan />
+                                            <span>أيام التدريب الخاصة بالمركز (اختياري — تُحفظ مع اسم المركز)</span>
+                                        </span>
+                                        <span className="text-[11px] font-bold text-sky-700 bg-sky-50 border border-sky-200/80 px-2.5 py-0.5 rounded-lg">
+                                            {formatTrainingDaysSummary(newCenterTrainingDays)}
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                                        {ARABIC_WEEKDAYS.map(day => {
+                                            const isChecked = newCenterTrainingDays.includes(day.id);
+                                            return (
+                                                <label
+                                                    key={day.id}
+                                                    className={`cursor-pointer select-none rounded-xl border px-2.5 py-2 flex items-center justify-center gap-1.5 transition-all text-xs font-bold ${
+                                                        isChecked
+                                                            ? 'bg-sky-50 border-sky-400 text-sky-800 shadow-sm'
+                                                            : 'bg-white border-slate-200 text-slate-600 hover:border-sky-200 hover:bg-sky-50/40'
+                                                    }`}
+                                                >
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={isChecked}
+                                                        onChange={() => toggleNewCenterDay(day.id)}
+                                                        disabled={isAdding || isLoading}
+                                                        className="w-3.5 h-3.5 rounded accent-sky-600 cursor-pointer shrink-0"
+                                                    />
+                                                    <span>{day.label}</span>
+                                                </label>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
                             </form>
                         </div>
 
@@ -10751,6 +10882,9 @@
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 {filteredCenters.map(c => {
                                     const isActive = c.Name === currentCenter;
+                                    const centerDays = normalizeCenterTrainingDays(c.trainingDays);
+                                    const isEditingDays = editingCenterDaysName === c.Name;
+                                    const orderedDayLabels = ARABIC_WEEKDAYS.filter(d => centerDays.includes(d.id));
                                     return (
                                         <div
                                             key={c.ID || c.Name}
@@ -10760,28 +10894,132 @@
                                                     : 'border-slate-200/80 bg-white/80 hover:bg-white hover:border-sky-300 hover:shadow-md'
                                             }`}
                                         >
-                                            <div className="flex items-start justify-between gap-3">
-                                                <div className="flex items-center gap-3 min-w-0">
-                                                    <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 transition-colors ${
-                                                        isActive ? 'bg-sky-600 text-white shadow-md shadow-sky-500/20' : 'bg-sky-50 text-sky-600 border border-sky-100'
-                                                    }`}>
-                                                        <Icons.Building size={22} />
-                                                    </div>
-                                                    <div className="min-w-0">
-                                                        <h3 className="font-black text-slate-900 text-sm lg:text-base truncate">{c.Name}</h3>
-                                                        <div className="flex items-center gap-2 text-xs text-slate-500 font-semibold mt-1 tabular-nums">
-                                                            <span>{c.employeesCount ?? 0} موظف</span>
-                                                            <span aria-hidden="true">·</span>
-                                                            <span>{c.sessionsCount ?? 0} جلسة</span>
-                                                            {isActive && (
-                                                                <>
-                                                                    <span aria-hidden="true">·</span>
-                                                                    <span className="text-sky-700 font-bold">المركز النشط</span>
-                                                                </>
-                                                            )}
+                                            <div className="space-y-3">
+                                                <div className="flex items-start justify-between gap-3">
+                                                    <div className="flex items-center gap-3 min-w-0">
+                                                        <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 transition-colors ${
+                                                            isActive ? 'bg-sky-600 text-white shadow-md shadow-sky-500/20' : 'bg-sky-50 text-sky-600 border border-sky-100'
+                                                        }`}>
+                                                            <Icons.Building size={22} />
+                                                        </div>
+                                                        <div className="min-w-0">
+                                                            <h3 className="font-black text-slate-900 text-sm lg:text-base truncate">{c.Name}</h3>
+                                                            <div className="flex items-center gap-2 text-xs text-slate-500 font-semibold mt-1 tabular-nums">
+                                                                <span>{c.employeesCount ?? 0} موظف</span>
+                                                                <span aria-hidden="true">·</span>
+                                                                <span>{c.sessionsCount ?? 0} جلسة</span>
+                                                                {isActive && (
+                                                                    <>
+                                                                        <span aria-hidden="true">·</span>
+                                                                        <span className="text-sky-700 font-bold">المركز النشط</span>
+                                                                    </>
+                                                                )}
+                                                            </div>
                                                         </div>
                                                     </div>
                                                 </div>
+
+                                                {/* Center Training Days Box */}
+                                                {!isEditingDays ? (
+                                                    <div className="bg-sky-50/60 border border-sky-200/75 rounded-xl p-3 space-y-2">
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                                                                <Icons.Plan />
+                                                                <span>أيام التدريب</span>
+                                                            </span>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => startEditingCenterDays(c)}
+                                                                disabled={isLoading}
+                                                                className="text-[11px] font-bold text-sky-700 hover:text-sky-900 bg-white hover:bg-sky-100/70 border border-sky-200 px-2.5 py-1 rounded-lg transition-all flex items-center gap-1"
+                                                            >
+                                                                <Icons.Edit />
+                                                                <span>تعديل أيام التدريب</span>
+                                                            </button>
+                                                        </div>
+                                                        {orderedDayLabels.length > 0 && orderedDayLabels.length < 7 ? (
+                                                            <div className="flex flex-wrap gap-1.5">
+                                                                {orderedDayLabels.map(day => (
+                                                                    <span
+                                                                        key={day.id}
+                                                                        className="px-2 py-0.5 rounded-md bg-white border border-sky-200/90 text-sky-800 text-[11px] font-bold"
+                                                                    >
+                                                                        {day.label}
+                                                                    </span>
+                                                                ))}
+                                                            </div>
+                                                        ) : (
+                                                            <p className="text-[11px] font-semibold text-slate-500">
+                                                                كل أيام الشهر متاحة للتدريب
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                ) : (
+                                                    <div className="bg-sky-50/90 border border-sky-300 rounded-xl p-3.5 space-y-3">
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="text-xs font-bold text-sky-900">تعديل أيام التدريب للمركز</span>
+                                                            <span className="text-[11px] font-bold text-sky-700">
+                                                                {formatTrainingDaysSummary(editingCenterDaysDraft)}
+                                                            </span>
+                                                        </div>
+                                                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                                                            {ARABIC_WEEKDAYS.map(day => {
+                                                                const isChecked = editingCenterDaysDraft.includes(day.id);
+                                                                return (
+                                                                    <label
+                                                                        key={day.id}
+                                                                        className={`cursor-pointer select-none rounded-lg border px-2 py-1.5 flex items-center justify-center gap-1.5 text-xs font-bold transition-all ${
+                                                                            isChecked
+                                                                                ? 'bg-sky-600 border-sky-600 text-white shadow-sm'
+                                                                                : 'bg-white border-slate-200 text-slate-600 hover:border-sky-300'
+                                                                        }`}
+                                                                    >
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={isChecked}
+                                                                            onChange={() => toggleEditingCenterDay(day.id)}
+                                                                            disabled={isSavingCenterDays}
+                                                                            className="w-3.5 h-3.5 rounded accent-sky-600 cursor-pointer shrink-0"
+                                                                        />
+                                                                        <span>{day.label}</span>
+                                                                    </label>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                        <p className="text-[11px] text-sky-800/90 leading-relaxed">
+                                                            يتم تحديث تواريخ الخطة وسجلات هذا المركز تلقائياً إلى أقرب يوم تدريب محدد.
+                                                        </p>
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleSaveCenterDays(c.Name)}
+                                                                disabled={isSavingCenterDays}
+                                                                className="btn-primary flex-1 py-2 text-xs font-bold"
+                                                            >
+                                                                {isSavingCenterDays ? <Icons.Loading /> : <Icons.Check />}
+                                                                <span>{isSavingCenterDays ? "جاري الحفظ..." : "حفظ أيام التدريب"}</span>
+                                                            </button>
+                                                            {editingCenterDaysDraft.length > 0 && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleSaveCenterDays(c.Name, [])}
+                                                                    disabled={isSavingCenterDays}
+                                                                    className="btn-secondary py-2 px-3 text-xs font-bold"
+                                                                >
+                                                                    كل الأيام
+                                                                </button>
+                                                            )}
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setEditingCenterDaysName(null)}
+                                                                disabled={isSavingCenterDays}
+                                                                className="btn-secondary py-2 px-3 text-xs font-bold"
+                                                            >
+                                                                إلغاء
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                )}
                                             </div>
 
                                             <div className="flex items-center gap-2 pt-3 border-t border-slate-200/60">
@@ -10937,15 +11175,55 @@
                 }
             };
 
-            const handleAddCenter = async (newName) => {
+            const handleAddCenter = async (newName, trainingDays = []) => {
                 if (typeof newName !== 'string' || !newName.trim()) {
                     throw new Error("يرجى إدخال اسم المركز");
                 }
-                const updatedCenters = await runServer('addCenter', newName.trim());
+                const normalizedDays = normalizeCenterTrainingDays(trainingDays);
+                const updatedCenters = await runServer('addCenter', {
+                    name: newName.trim(),
+                    trainingDays: normalizedDays
+                });
+                if (Array.isArray(updatedCenters)) {
+                    setCenters(updatedCenters);
+                    setData(prev => prev ? { ...prev, centers: updatedCenters } : prev);
+                }
+                return updatedCenters;
+            };
+
+            const handleUpdateCenterTrainingDays = async (centerName, daysArray = []) => {
+                if (typeof centerName !== 'string' || !centerName.trim()) {
+                    throw new Error("اسم المركز غير صالح");
+                }
+                const cleanCenter = centerName.trim();
+                const normalizedDays = normalizeCenterTrainingDays(daysArray);
+                const res = await runServer('saveVisitDays', {
+                    center: cleanCenter,
+                    trainingDays: normalizedDays
+                });
+                const summary = res?._visitDaysUpdateSummary || null;
+                let updatedCenters = Array.isArray(res?.centers) ? res.centers : null;
+                if (!updatedCenters) {
+                    try {
+                        const freshCenters = await runServer('getCenters', { forceRefresh: true });
+                        if (Array.isArray(freshCenters)) updatedCenters = freshCenters;
+                    } catch (e) {}
+                }
                 if (Array.isArray(updatedCenters)) {
                     setCenters(updatedCenters);
                 }
-                return updatedCenters;
+                const activeCenterKey = (currentCenter || data?.currentCenter || "").trim();
+                if (cleanCenter === activeCenterKey && res) {
+                    const cleanRes = { ...res };
+                    delete cleanRes._visitDaysUpdateSummary;
+                    if (Array.isArray(updatedCenters)) {
+                        cleanRes.centers = updatedCenters;
+                    }
+                    setData(cleanRes);
+                } else if (Array.isArray(updatedCenters)) {
+                    setData(prev => prev ? { ...prev, centers: updatedCenters } : prev);
+                }
+                return summary;
             };
 
             const handleDeleteCenter = async (nameToDelete) => {
@@ -11000,6 +11278,7 @@
                             onSelectCenter={handleSelectCenter}
                             onAddCenter={handleAddCenter}
                             onDeleteCenter={handleDeleteCenter}
+                            onUpdateCenterTrainingDays={handleUpdateCenterTrainingDays}
                             onCloseIfActive={() => setShowCenterLogin(false)}
                             isLoading={isLoadingCenter}
                         />
@@ -11132,6 +11411,7 @@
                                         onOpenCenterLogin={handleSwitchCenter}
                                         onAddCenter={handleAddCenter}
                                         onDeleteCenter={handleDeleteCenter}
+                                        onUpdateCenterTrainingDays={handleUpdateCenterTrainingDays}
                                     />
                                 )}
                             </div>

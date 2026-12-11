@@ -128,7 +128,8 @@ export async function createTablesAndMigrate() {
         CREATE TABLE IF NOT EXISTS Training_Centers (
           ID TEXT PRIMARY KEY,
           Name TEXT UNIQUE NOT NULL,
-          CreatedAt TEXT
+          CreatedAt TEXT,
+          TrainingDays TEXT
         );
       `);
 
@@ -176,8 +177,9 @@ export async function createTablesAndMigrate() {
         );
       `);
 
-      // Ensure Center & Year columns exist if tables were created in an older schema
+      // Ensure Center, Year & TrainingDays columns exist if tables were created in an older schema
       const alterQueries = [
+        "ALTER TABLE Training_Centers ADD COLUMN TrainingDays TEXT;",
         "ALTER TABLE Training_Employees ADD COLUMN Center TEXT;",
         "ALTER TABLE Training_TrainingLogs ADD COLUMN Center TEXT;",
         "ALTER TABLE Training_Settings ADD COLUMN Center TEXT;",
@@ -253,6 +255,15 @@ export async function createTablesAndMigrate() {
         { sql: "UPDATE Training_Employees SET Center = ? WHERE Center IS NULL OR Center = '';", args: [defaultCenterName] },
         { sql: "UPDATE Training_TrainingLogs SET Center = ? WHERE Center IS NULL OR Center = '';", args: [defaultCenterName] },
         { sql: "UPDATE Training_Settings SET Center = ? WHERE Center IS NULL OR Center = '';", args: [defaultCenterName] },
+        {
+          sql: `UPDATE Training_Centers
+                SET TrainingDays = COALESCE(
+                  (SELECT Value FROM Training_Settings WHERE Training_Settings.Center = Training_Centers.Name AND Training_Settings.Type = 'Visit_Days' ORDER BY rowid DESC LIMIT 1),
+                  ''
+                )
+                WHERE TrainingDays IS NULL;`,
+          args: []
+        },
         { sql: "UPDATE Training_TrainingPlan SET Center = ? WHERE Center IS NULL OR Center = '';", args: [defaultCenterName] }
       ], "write");
 
@@ -393,8 +404,8 @@ export async function getCentersDb(forceRefresh = false) {
 
   await createTablesAndMigrate();
 
-  const [centersRes, empCountsRes, sessionCountsRes] = await Promise.all([
-    db.execute("SELECT ID, Name, CreatedAt FROM Training_Centers ORDER BY CreatedAt ASC;"),
+  const [centersRes, empCountsRes, sessionCountsRes, visitDaysSettingsRes] = await Promise.all([
+    db.execute("SELECT ID, Name, CreatedAt, TrainingDays FROM Training_Centers ORDER BY CreatedAt ASC;"),
     db.execute("SELECT Center, COUNT(*) as count FROM Training_Employees GROUP BY Center;"),
     db.execute(`
       SELECT Center, COUNT(*) as count
@@ -404,7 +415,8 @@ export async function getCentersDb(forceRefresh = false) {
         GROUP BY Center, Date, Category, Policies, Trainer
       )
       GROUP BY Center;
-    `)
+    `),
+    db.execute("SELECT Center, Value FROM Training_Settings WHERE Type = 'Visit_Days';")
   ]);
 
   const empCountMap = new Map();
@@ -419,15 +431,26 @@ export async function getCentersDb(forceRefresh = false) {
     if (cName) sessionCountMap.set(cName, (sessionCountMap.get(cName) || 0) + Number(r.count || 0));
   }
 
+  const visitDaysMap = new Map();
+  for (const r of visitDaysSettingsRes.rows) {
+    const cName = String(r.Center || "").trim();
+    if (cName) visitDaysMap.set(cName, String(r.Value || ""));
+  }
+
   const centers = [];
   for (const row of centersRes.rows) {
     const name = String(row.Name || "").trim();
     if (!name) continue;
 
+    const rawTrainingDays = (row.TrainingDays !== null && row.TrainingDays !== undefined && String(row.TrainingDays).trim() !== "")
+      ? String(row.TrainingDays)
+      : (visitDaysMap.get(name) || "");
+
     centers.push({
       ID: String(row.ID || ""),
       Name: name,
       CreatedAt: String(row.CreatedAt || ""),
+      trainingDays: normalizeVisitDays(rawTrainingDays),
       employeesCount: empCountMap.get(name) || 0,
       sessionsCount: sessionCountMap.get(name) || 0
     });
@@ -442,13 +465,15 @@ export async function getCentersDb(forceRefresh = false) {
 }
 
 /**
- * Adds a new center and seeds basic default settings for it
+ * Adds a new center (with optional weekly trainingDays) and seeds basic default settings for it
  */
-export async function addCenterDb(centerName) {
+export async function addCenterDb(centerName, trainingDaysArg = []) {
   if (!centerName || !String(centerName).trim()) {
     throw new Error("يرجى إدخال اسم المركز");
   }
   const cleanName = String(centerName).trim();
+  const normalizedDays = normalizeVisitDays(trainingDaysArg);
+  const serializedDays = normalizedDays.join(",");
   await createTablesAndMigrate();
 
   const existing = await db.execute({
@@ -462,6 +487,7 @@ export async function addCenterDb(centerName) {
   const id = Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
   const defaultSettings = [
     ["Hospital_Name", cleanName],
+    ["Visit_Days", serializedDays],
     ["Policy", "غسل الأيدي"],
     ["Trainer", "مدرب مكافحة العدوى"],
     ["Category", "تمريض"],
@@ -472,8 +498,8 @@ export async function addCenterDb(centerName) {
 
   await db.batch([
     {
-      sql: "INSERT INTO Training_Centers (ID, Name, CreatedAt) VALUES (?, ?, ?);",
-      args: [id, cleanName, new Date().toISOString()]
+      sql: "INSERT INTO Training_Centers (ID, Name, CreatedAt, TrainingDays) VALUES (?, ?, ?, ?);",
+      args: [id, cleanName, new Date().toISOString(), serializedDays]
     },
     ...defaultSettings.map(([type, val]) => ({
       sql: "INSERT INTO Training_Settings (Type, Value, Center) VALUES (?, ?, ?);",
@@ -2017,13 +2043,19 @@ function snapDatesInPoliciesString(policiesStr, visitDays) {
  */
 export async function saveVisitDaysDb(visitDaysArg, centerArg = "") {
   await createTablesAndMigrate();
-  const center = String(centerArg || "").trim() || await getDefaultCenterDb();
-  const visitDays = normalizeVisitDays(visitDaysArg);
-  // If all 7 days are selected, treat as unrestricted (empty) or keep all 7 — keeping normalized string makes checkboxes persist accurately
+  const isPayloadObj = visitDaysArg && typeof visitDaysArg === 'object' && !Array.isArray(visitDaysArg);
+  const rawDays = isPayloadObj ? (visitDaysArg.trainingDays ?? visitDaysArg.days ?? visitDaysArg.visitDays ?? []) : visitDaysArg;
+  const requestedCenter = isPayloadObj && visitDaysArg.center ? String(visitDaysArg.center).trim() : "";
+  const center = requestedCenter || String(centerArg || "").trim() || await getDefaultCenterDb();
+  const visitDays = normalizeVisitDays(rawDays);
   const serialized = visitDays.join(",");
 
-  // 1. Persist Visit_Days setting for this center
+  // 1. Persist TrainingDays directly on Training_Centers alongside Name AND keep Training_Settings synced
   await db.batch([
+    {
+      sql: "UPDATE Training_Centers SET TrainingDays = ? WHERE Name = ?;",
+      args: [serialized, center]
+    },
     {
       sql: "DELETE FROM Training_Settings WHERE Center = ? AND Type = 'Visit_Days';",
       args: [center]

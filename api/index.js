@@ -62,7 +62,8 @@ app.post('/api/gas', async (req, res) => {
       result = await getCentersDb(Boolean(args[0]?.forceRefresh || args[0] === true));
     } else if (func === 'addCenter') {
       const centerName = typeof args[0] === 'string' ? args[0] : args[0]?.name;
-      result = await addCenterDb(centerName);
+      const trainingDays = typeof args[0] === 'object' && args[0] !== null ? (args[0].trainingDays ?? args[0].days ?? []) : (args[1] ?? []);
+      result = await addCenterDb(centerName, trainingDays);
     } else if (func === 'deleteCenter') {
       const centerName = typeof args[0] === 'string' ? args[0] : args[0]?.name;
       result = await deleteCenterDb(centerName);
@@ -100,7 +101,10 @@ app.post('/api/gas', async (req, res) => {
     } else if (func === 'renamePolicy') {
       result = await renamePolicyDb(args[0], args[1], activeCenter);
     } else if (func === 'saveVisitDays') {
-      result = await saveVisitDaysDb(args[0], activeCenter);
+      const targetCenter = (args[0] && typeof args[0] === 'object' && !Array.isArray(args[0]) && args[0].center)
+        ? String(args[0].center).trim()
+        : (typeof args[1] === 'string' && args[1].trim() ? args[1].trim() : activeCenter);
+      result = await saveVisitDaysDb(args[0], targetCenter);
     } else if (func === 'fetchPlanFromGoogleSheet') {
       result = await fetchPlanFromGoogleSheetDb(args[0], activeCenter);
     } else if (func === 'saveImportedPlan') {
