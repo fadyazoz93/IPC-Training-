@@ -58,7 +58,8 @@ const DEPARTMENT_SETTING_TYPES = new Set([
   'Trainer',
   'IC_Manager_Title',
   'IC_Manager_Name',
-  'Google_Sheet_ID'
+  'Google_Sheet_ID',
+  'Department_Trained_Categories'
 ]);
 
 export function isDepartmentSettingType(type) {
@@ -147,6 +148,70 @@ export function computeUniqueCategories(settings = [], employees = []) {
     uniqueCategories = ["تمريض", "أطباء", "عمال", "إداريين"];
   }
   return uniqueCategories;
+}
+
+export function parseDepartmentTrainedCategories(settings = []) {
+  const entry = (settings || []).slice().reverse().find(s => String(s.Type || "").trim() === 'Department_Trained_Categories');
+  if (!entry || !entry.Value) return [];
+  const raw = String(entry.Value).trim();
+  if (!raw || raw === "[]") return [];
+  let list = [];
+  if (raw.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch (e) {
+      list = raw.split(",");
+    }
+  } else {
+    list = raw.split(",");
+  }
+  const result = [];
+  for (const item of list) {
+    const clean = String(item || "").trim();
+    if (clean && !result.includes(clean)) {
+      result.push(clean);
+    }
+  }
+  return result;
+}
+
+export function applyDepartmentCategoryFilter(allCategories = [], allEmployees = [], settings = []) {
+  const configured = parseDepartmentTrainedCategories(settings);
+  if (configured.length === 0) {
+    return {
+      trainedCategories: [],
+      categories: [...allCategories],
+      employees: [...allEmployees]
+    };
+  }
+  const validSet = new Set(configured.filter(c => allCategories.includes(c)));
+  if (validSet.size === 0) {
+    return {
+      trainedCategories: [],
+      categories: [...allCategories],
+      employees: [...allEmployees]
+    };
+  }
+  const filteredCategories = allCategories.filter(c => validSet.has(c));
+  const filteredEmployees = allEmployees.filter(emp => validSet.has(String(emp.Category || "").trim()));
+  return {
+    trainedCategories: filteredCategories,
+    categories: filteredCategories,
+    employees: filteredEmployees
+  };
+}
+
+function recomputeCachedCategoryScope(cacheData) {
+  if (!cacheData) return;
+  const allEmployees = Array.isArray(cacheData.allEmployees) ? cacheData.allEmployees : (cacheData.employees || []);
+  const allCategories = computeUniqueCategories(cacheData.settings || [], allEmployees);
+  const { trainedCategories, categories, employees } = applyDepartmentCategoryFilter(allCategories, allEmployees, cacheData.settings || []);
+  cacheData.allEmployees = allEmployees;
+  cacheData.allCategories = allCategories;
+  cacheData.trainedCategories = trainedCategories;
+  cacheData.categories = categories;
+  cacheData.employees = employees;
 }
 
 let migrationDone = false;
@@ -1026,14 +1091,19 @@ export async function getAllDataDb(options = {}) {
     Year: String(r.Year || "")
   }));
 
-  const uniqueCategories = computeUniqueCategories(settings, employees);
+  const allEmployees = employees;
+  const allCategories = computeUniqueCategories(settings, allEmployees);
+  const { trainedCategories, categories: visibleCategories, employees: visibleEmployees } = applyDepartmentCategoryFilter(allCategories, allEmployees, settings);
 
   const fullData = {
-    employees,
+    employees: visibleEmployees,
+    allEmployees,
     logs,
     settings,
     plan,
-    categories: uniqueCategories,
+    categories: visibleCategories,
+    allCategories,
+    trainedCategories,
     centers: centersList,
     currentCenter: targetCenter,
     departments: centerDepartments,
@@ -1130,7 +1200,7 @@ export async function saveTrainingSessionDb(data, centerArg = "", deptArg = "") 
     if (cleanTrainer && !inMemoryCache[cacheKey].data.settings.some(s => s.Type === 'Trainer' && String(s.Value).trim() === cleanTrainer)) {
       inMemoryCache[cacheKey].data.settings.push({ Type: 'Trainer', Value: cleanTrainer });
     }
-    inMemoryCache[cacheKey].data.categories = computeUniqueCategories(inMemoryCache[cacheKey].data.settings, inMemoryCache[cacheKey].data.employees);
+    recomputeCachedCategoryScope(inMemoryCache[cacheKey].data);
     inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
     return inMemoryCache[cacheKey].data;
   }
@@ -1293,9 +1363,12 @@ export async function addTraineesToSessionDb(payload = {}, centerArg = "", deptA
   if (inMemoryCache[cacheKey]?.data) {
     inMemoryCache[cacheKey].data.logs.push(...newLogs);
     if (addedEmployees.length > 0) {
-      inMemoryCache[cacheKey].data.employees.push(...addedEmployees);
+      if (!Array.isArray(inMemoryCache[cacheKey].data.allEmployees)) {
+        inMemoryCache[cacheKey].data.allEmployees = [...(inMemoryCache[cacheKey].data.employees || [])];
+      }
+      inMemoryCache[cacheKey].data.allEmployees.push(...addedEmployees);
     }
-    inMemoryCache[cacheKey].data.categories = computeUniqueCategories(inMemoryCache[cacheKey].data.settings, inMemoryCache[cacheKey].data.employees);
+    recomputeCachedCategoryScope(inMemoryCache[cacheKey].data);
     inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
     return inMemoryCache[cacheKey].data;
   }
@@ -2119,7 +2192,7 @@ export async function saveSettingsItemDb(type, value, centerArg = "", deptArg = 
 
   const singleValueTypes = [
     'Hospital_Name', 'Hospital_Logo', 'Hospital_Logo_Left', 'IC_Manager_Title', 'IC_Manager_Name', 'Hospital_Manager_Title', 'Hospital_Manager_Name',
-    'Google_Sheet_ID', 'Visit_Days'
+    'Google_Sheet_ID', 'Visit_Days', 'Department_Trained_Categories'
   ];
 
   const isSingle = cleanType.startsWith('Password_') || singleValueTypes.includes(cleanType);
@@ -2155,7 +2228,7 @@ export async function saveSettingsItemDb(type, value, centerArg = "", deptArg = 
       inMemoryCache[cacheKey].data.settings = inMemoryCache[cacheKey].data.settings.filter(s => s.Type !== cleanType);
     }
     inMemoryCache[cacheKey].data.settings.push({ Type: cleanType, Value: cleanVal });
-    inMemoryCache[cacheKey].data.categories = computeUniqueCategories(inMemoryCache[cacheKey].data.settings, inMemoryCache[cacheKey].data.employees);
+    recomputeCachedCategoryScope(inMemoryCache[cacheKey].data);
     inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
     return inMemoryCache[cacheKey].data;
   }
@@ -2193,7 +2266,7 @@ export async function deleteSettingsItemDb(type, value, centerArg = "", deptArg 
     inMemoryCache[cacheKey].data.settings = inMemoryCache[cacheKey].data.settings.filter(
       s => !(String(s.Type || "").trim() === cleanType && String(s.Value || "").trim() === cleanVal)
     );
-    inMemoryCache[cacheKey].data.categories = computeUniqueCategories(inMemoryCache[cacheKey].data.settings, inMemoryCache[cacheKey].data.employees);
+    recomputeCachedCategoryScope(inMemoryCache[cacheKey].data);
     inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
     return inMemoryCache[cacheKey].data;
   }

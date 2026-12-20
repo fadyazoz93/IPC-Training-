@@ -5400,6 +5400,18 @@
             const [isAddingEmp, setIsAddingEmp] = useState(false);
             const [showAddEmpForm, setShowAddEmpForm] = useState(false);
 
+            // Sync active category if department's trained categories change
+            useEffect(() => {
+                const cats = data?.categories || [];
+                if (cats.length > 0 && (!category || !cats.includes(category))) {
+                    setCategory(cats[0]);
+                    setSelectedTrainees([]);
+                } else if (cats.length === 0 && category) {
+                    setCategory("");
+                    setSelectedTrainees([]);
+                }
+            }, [data?.categories, data?.currentDepartment]);
+
             // Sync newEmpCategory when category or showAddEmpForm changes
             useEffect(() => {
                 if (!showAddEmpForm) {
@@ -5422,7 +5434,8 @@
                         Job: newEmpJob.trim() || "موظف",
                         Category: newEmpCategory.trim()
                     };
-                    const updatedList = [...data.employees, newEmp];
+                    const baseEmployees = Array.isArray(data.allEmployees) ? data.allEmployees : (data.employees || []);
+                    const updatedList = [...baseEmployees, newEmp];
                     const res = await runServer('updateEmployeesBulk', updatedList);
                     refreshData(res);
                     
@@ -8974,11 +8987,26 @@
                 setHospitalManagerName(getSetting('Hospital_Manager_Name', 'أ.د/ أحمد عبدالحميد'));
             }, [data?.settings, currentCenter, activeDepartmentName]);
 
+            const allCenterEmployees = Array.isArray(data?.allEmployees) ? data.allEmployees : (data?.employees || []);
+            const allCenterCategories = Array.isArray(data?.allCategories) && data.allCategories.length > 0 ? data.allCategories : (data?.categories || []);
+            const savedTrainedCategories = Array.isArray(data?.trainedCategories) ? data.trainedCategories : [];
+
+            const [deptCategoriesDraft, setDeptCategoriesDraft] = useState([]);
+            const [isSavingDeptCats, setIsSavingDeptCats] = useState(false);
+
             useEffect(() => {
-                if (!singleEmpCategory && data?.categories?.length > 0) {
-                    setSingleEmpCategory(data.categories[0]);
+                if (savedTrainedCategories.length > 0) {
+                    setDeptCategoriesDraft(savedTrainedCategories.filter(c => allCenterCategories.includes(c)));
+                } else {
+                    setDeptCategoriesDraft([...allCenterCategories]);
                 }
-            }, [data?.categories, singleEmpCategory]);
+            }, [data?.trainedCategories, data?.allCategories, activeDepartmentName, currentCenter]);
+
+            useEffect(() => {
+                if (!singleEmpCategory && allCenterCategories.length > 0) {
+                    setSingleEmpCategory(allCenterCategories[0]);
+                }
+            }, [allCenterCategories, singleEmpCategory]);
 
             const showToast = useToast();
             const [newCategoryInput, setNewCategoryInput] = useState("");
@@ -8986,6 +9014,39 @@
             const [editingPolicy, setEditingPolicy] = useState(null);
             const [editingPolicyValue, setEditingPolicyValue] = useState("");
             const [isRenamingPolicy, setIsRenamingPolicy] = useState(false);
+
+            const toggleDeptTrainedCategory = (catName) => {
+                setDeptCategoriesDraft(prev => (
+                    prev.includes(catName)
+                        ? prev.filter(c => c !== catName)
+                        : [...prev, catName]
+                ));
+            };
+
+            const handleSaveDeptTrainedCategories = async (overrideList = null) => {
+                const rawSelected = Array.isArray(overrideList) ? overrideList : deptCategoriesDraft;
+                const cleanSelected = allCenterCategories.filter(c => rawSelected.includes(c));
+                if (cleanSelected.length === 0) {
+                    return showToast("يرجى تحديد فئة واحدة على الأقل للتدريب في هذا القسم", "error");
+                }
+                setIsSavingDeptCats(true);
+                try {
+                    const isAllSelected = cleanSelected.length === allCenterCategories.length;
+                    const valueToSave = isAllSelected ? "" : JSON.stringify(cleanSelected);
+                    const res = await runServer('saveSettingsItem', 'Department_Trained_Categories', valueToSave);
+                    refreshData(res);
+                    if (isAllSelected) {
+                        showToast(`تم تفعيل جميع الفئات للتدريب في قسم "${activeDepartmentName}"`);
+                    } else {
+                        const empCount = allCenterEmployees.filter(e => cleanSelected.includes((e.Category || "").trim())).length;
+                        showToast(`تم حفظ فئات التدريب لقسم "${activeDepartmentName}" (${cleanSelected.length} فئة · ${empCount} موظف)`);
+                    }
+                } catch (err) {
+                    showToast(err.message || "حدث خطأ أثناء حفظ فئات التدريب للقسم", "error");
+                } finally {
+                    setIsSavingDeptCats(false);
+                }
+            };
 
             const handleSavePolicyRename = async (oldName) => {
                 const newName = editingPolicyValue.trim();
@@ -9037,9 +9098,9 @@
             };
 
             useEffect(() => { 
-                setLocalEmployees(data.employees || []); 
+                setLocalEmployees(allCenterEmployees); 
                 setHasUnsavedChanges(false);
-            }, [data.employees]);
+            }, [data?.allEmployees, data?.employees]);
 
             const handleAddSingleEmployee = async () => {
                 if (!singleEmpName.trim()) {
@@ -9073,9 +9134,12 @@
                 setLocalEmployees(prev => {
                     const next = [...prev];
                     next[index] = { ...next[index], [field]: value };
-                    // Immediately sync with parent app state so all pages (History, Affidavits, Training) reflect the change instantly
+                    // Immediately sync with parent app state while respecting department category filter
                     if (data) {
-                        refreshData({ ...data, employees: next });
+                        const visibleNext = savedTrainedCategories.length > 0
+                            ? next.filter(emp => savedTrainedCategories.includes((emp.Category || "").trim()))
+                            : next;
+                        refreshData({ ...data, allEmployees: next, employees: visibleNext });
                     }
                     return next;
                 });
@@ -9128,7 +9192,7 @@
                     setLocalEmployees(prev => prev.filter((_, i) => i !== idx));
                     return;
                 }
-                const isSavedInDb = (data.employees || []).some(e => e.ID === emp.ID || (e.Name && e.Name.trim() === empName));
+                const isSavedInDb = allCenterEmployees.some(e => e.ID === emp.ID || (e.Name && e.Name.trim() === empName));
                 if (!isSavedInDb) {
                     setLocalEmployees(prev => prev.filter((_, i) => i !== idx));
                     showToast("تمت إزالة الموظف من القائمة");
@@ -9406,6 +9470,88 @@
                 {id:'other', l:'الإعدادات العامة'}
             ];
 
+            const renderDeptTrainedCategoriesCard = (extraClass = "") => {
+                const selectedDraftCount = allCenterCategories.filter(c => deptCategoriesDraft.includes(c)).length;
+                const matchingEmployeesCount = allCenterEmployees.filter(emp => deptCategoriesDraft.includes((emp.Category || "").trim())).length;
+                const isAllChecked = allCenterCategories.length > 0 && selectedDraftCount === allCenterCategories.length;
+                return (
+                    <div className={`card p-6 lg:p-8 space-y-5 border-indigo-200/80 bg-gradient-to-l from-indigo-50/45 via-white to-white ${extraClass}`}>
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="flex items-center gap-3 text-indigo-800">
+                                <div className="bg-indigo-100 p-2 rounded-xl"><Icons.Check /></div>
+                                <div>
+                                    <h4 className="font-bold text-base lg:text-lg text-slate-900">تحديد الفئات التي يتم تدريبها في قسم ({activeDepartmentName})</h4>
+                                    <p className="text-xs text-slate-500 mt-0.5">
+                                        حدد الفئات المستهدفة لهذا القسم فقط — ستظهر هذه الفئات والأسماء المحفوظة بها تلقائياً في التسجيل والإحصائيات والخطة والإفادات.
+                                    </p>
+                                </div>
+                            </div>
+                            <span className="text-xs font-extrabold text-indigo-700 bg-indigo-50 border border-indigo-200 px-3 py-1 rounded-xl whitespace-nowrap tabular-nums">
+                                {isAllChecked ? `كل الفئات (${allCenterCategories.length})` : `${selectedDraftCount} من ${allCenterCategories.length} فئات`} · {matchingEmployeesCount} موظف
+                            </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                            {allCenterCategories.map(cat => {
+                                const isChecked = deptCategoriesDraft.includes(cat);
+                                const catEmpCount = allCenterEmployees.filter(emp => (emp.Category || "").trim() === cat).length;
+                                return (
+                                    <label
+                                        key={cat}
+                                        className={`cursor-pointer select-none rounded-xl border-2 px-3.5 py-2.5 flex items-center justify-between gap-2 transition-all ${
+                                            isChecked
+                                                ? 'bg-indigo-600/10 border-indigo-500 text-indigo-950 shadow-sm'
+                                                : 'bg-white border-slate-200 text-slate-600 hover:border-indigo-300'
+                                        }`}
+                                    >
+                                        <span className="flex items-center gap-2 min-w-0">
+                                            <input
+                                                type="checkbox"
+                                                checked={isChecked}
+                                                onChange={() => toggleDeptTrainedCategory(cat)}
+                                                disabled={isSavingDeptCats}
+                                                className="w-4 h-4 rounded accent-indigo-600 cursor-pointer shrink-0"
+                                            />
+                                            <span className="text-sm font-bold truncate">{cat}</span>
+                                        </span>
+                                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded-lg tabular-nums shrink-0 ${
+                                            isChecked ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-500'
+                                        }`}>
+                                            {catEmpCount}
+                                        </span>
+                                    </label>
+                                );
+                            })}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                            <button
+                                type="button"
+                                onClick={() => handleSaveDeptTrainedCategories()}
+                                disabled={isSavingDeptCats || selectedDraftCount === 0}
+                                className="btn-primary py-2.5 px-6 text-xs font-bold bg-indigo-600 hover:bg-indigo-700"
+                            >
+                                {isSavingDeptCats ? <Icons.Loading /> : <Icons.Check />}
+                                <span>حفظ فئات التدريب لقسم {activeDepartmentName}</span>
+                            </button>
+                            {!isAllChecked && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setDeptCategoriesDraft([...allCenterCategories]);
+                                        handleSaveDeptTrainedCategories([...allCenterCategories]);
+                                    }}
+                                    disabled={isSavingDeptCats}
+                                    className="btn-secondary py-2.5 px-4 text-xs font-bold"
+                                >
+                                    تحديد كل الفئات
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                );
+            };
+
             return (
                 <div
                     className="max-w-5xl mx-auto p-4 lg:p-6 space-y-6 lg:space-y-8 fade-in pb-24 lg:pb-8 normal-print-content"
@@ -9427,9 +9573,12 @@
                     {section === 'trainee' && (
                         <div className="space-y-8 animate-in fade-in zoom-in-95 duration-300">
                             <div className="bg-sky-50/75 border border-sky-200/80 rounded-2xl px-4 py-3 text-xs text-sky-900 font-semibold flex flex-wrap items-center justify-between gap-2">
-                                <span>كشف العاملين مشترك بين جميع أقسام المركز ({activeCenterName})، بينما سجلات وخطط التدريب منفصلة لكل قسم.</span>
+                                <span>كشف العاملين مشترك بين جميع أقسام المركز ({activeCenterName})، ويمكنك تحديد الفئات التي يتم تدريبها لكل قسم أدناه.</span>
                                 <span className="bg-white border border-sky-200 text-sky-700 px-2.5 py-1 rounded-lg font-bold">القسم النشط: {activeDepartmentName}</span>
                             </div>
+
+                            {renderDeptTrainedCategoriesCard()}
+
                             {/* Single Employee Add Card (Available for both user and admin) */}
                             <div className="card p-6 lg:p-8 space-y-4">
                                 <div className="flex items-center gap-3 text-indigo-700">
@@ -9458,7 +9607,7 @@
                                             className="input-base text-sm font-bold cursor-pointer flex-1"
                                         >
                                             <option value="">اختر الفئة...</option>
-                                            {data.categories.map(c => <option key={c} value={c}>{c}</option>)}
+                                            {allCenterCategories.map(c => <option key={c} value={c}>{c}</option>)}
                                         </select>
                                         <button
                                             type="button"
@@ -9594,7 +9743,7 @@
                                                     placeholder="الفئة" 
                                                 />
                                                 <datalist id={`categories-list-${idx}`}>
-                                                    {data.categories.map(c => <option key={c} value={c} />)}
+                                                    {allCenterCategories.map(c => <option key={c} value={c} />)}
                                                 </datalist>
                                             </div>
                                             <button 
@@ -9623,6 +9772,7 @@
 
                     {section === 'other' && (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 animate-in fade-in zoom-in-95 duration-300">
+                            {renderDeptTrainedCategoriesCard("md:col-span-2")}
                             <div className="card p-6 lg:p-8 space-y-4 md:col-span-2">
                                 <h4 className="font-bold text-slate-800 flex items-center gap-2"><Icons.Settings /> مسمى المستشفى</h4>
                                 <div className="flex gap-2">
@@ -10010,7 +10160,7 @@
                                                 <span className="text-xs font-extrabold bg-indigo-600 text-white px-3 py-1 rounded-lg shadow-sm">{activeDepartmentName}</span>
                                             </div>
                                             <p className="text-xs text-slate-600 mt-1 font-semibold tabular-nums">
-                                                {(data?.employees || []).length} موظف (مشترك للمركز) · {(data?.logs || []).length} سجل تدريب (خاص بقسم {activeDepartmentName})
+                                                {allCenterEmployees.length} موظف (مشترك للمركز) · {(data?.employees || []).length} مستهدف بقسم {activeDepartmentName} · {(data?.logs || []).length} سجل تدريب
                                             </p>
                                         </div>
                                     </div>
