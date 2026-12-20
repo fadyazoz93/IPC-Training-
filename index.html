@@ -8914,7 +8914,7 @@
             );
         };
 
-        const SettingsPage = ({ data, refreshData, currentCenter, currentDepartment = "", centers = [], onSelectCenter, onSelectDepartment, onOpenCenterLogin, onDeleteCenter, onAddCenter, onUpdateCenterTrainingDays, onAddDepartment, onDeleteDepartment }) => {
+        const SettingsPage = ({ data, refreshData, currentCenter, currentDepartment = "", centers = [], onSelectCenter, onSelectDepartment, onOpenCenterLogin, onDeleteCenter, onAddCenter, onUpdateCenterTrainingDays, onAddDepartment, onRenameDepartment, onDeleteDepartment }) => {
             const getSetting = (type, defaultVal) => {
                 const s = data?.settings?.slice().reverse().find(item => item.Type === type);
                 return s !== undefined ? s.Value : defaultVal;
@@ -8951,6 +8951,9 @@
             const [addingDeptCenter, setAddingDeptCenter] = useState(null);
             const [newDeptName, setNewDeptName] = useState("");
             const [isSavingDept, setIsSavingDept] = useState(false);
+            const [editingDeptTarget, setEditingDeptTarget] = useState(null);
+            const [editingDeptValue, setEditingDeptValue] = useState("");
+            const [isRenamingDept, setIsRenamingDept] = useState(false);
             const [deptToDelete, setDeptToDelete] = useState(null);
             const [isDeletingDept, setIsDeletingDept] = useState(false);
 
@@ -9349,6 +9352,30 @@
                     showToast(err.message || "فشل إضافة القسم", "error");
                 } finally {
                     setIsSavingDept(false);
+                }
+            };
+
+            const handleRenameDepartmentInSettings = async () => {
+                if (!editingDeptTarget) return;
+                const cleanNew = editingDeptValue.trim();
+                if (!cleanNew) return showToast("يرجى إدخال الاسم الجديد للقسم", "error");
+                if (cleanNew === editingDeptTarget.department) {
+                    setEditingDeptTarget(null);
+                    setEditingDeptValue("");
+                    return;
+                }
+                setIsRenamingDept(true);
+                try {
+                    if (onRenameDepartment) {
+                        await onRenameDepartment(editingDeptTarget.center, editingDeptTarget.department, cleanNew);
+                    }
+                    showToast(`تم تعديل اسم القسم إلى "${cleanNew}" بنجاح`);
+                    setEditingDeptTarget(null);
+                    setEditingDeptValue("");
+                } catch (err) {
+                    showToast(err.message || "فشل تعديل اسم القسم", "error");
+                } finally {
+                    setIsRenamingDept(false);
                 }
             };
 
@@ -10240,48 +10267,113 @@
                                                             </button>
                                                         </div>
 
-                                                        <div className="flex flex-wrap gap-1.5">
+                                                        <div className="space-y-1.5">
                                                             {centerDepts.map(dept => {
                                                                 const isDeptActive = isActive && dept.Name === activeDepartmentName;
+                                                                const isEditingThisDept = editingDeptTarget && editingDeptTarget.center === centerObj.Name && editingDeptTarget.department === dept.Name;
+                                                                if (isEditingThisDept) {
+                                                                    return (
+                                                                        <div key={dept.ID || dept.Name} className="flex items-center gap-1.5 bg-white border border-indigo-300 rounded-xl p-1.5 shadow-sm">
+                                                                            <input
+                                                                                type="text"
+                                                                                value={editingDeptValue}
+                                                                                onChange={e => setEditingDeptValue(e.target.value)}
+                                                                                onKeyDown={e => {
+                                                                                    if (e.key === 'Enter') {
+                                                                                        e.preventDefault();
+                                                                                        handleRenameDepartmentInSettings();
+                                                                                    } else if (e.key === 'Escape') {
+                                                                                        setEditingDeptTarget(null);
+                                                                                        setEditingDeptValue("");
+                                                                                    }
+                                                                                }}
+                                                                                placeholder="اسم القسم..."
+                                                                                className="input-base text-xs py-1.5 px-2.5 flex-1 bg-slate-50 font-bold"
+                                                                                disabled={isRenamingDept}
+                                                                                autoFocus
+                                                                            />
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={handleRenameDepartmentInSettings}
+                                                                                disabled={isRenamingDept || !editingDeptValue.trim()}
+                                                                                className="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                                                                                title="حفظ الاسم الجديد"
+                                                                            >
+                                                                                {isRenamingDept ? <Icons.Loading /> : <Icons.Check />}
+                                                                                <span>حفظ</span>
+                                                                            </button>
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => {
+                                                                                    setEditingDeptTarget(null);
+                                                                                    setEditingDeptValue("");
+                                                                                }}
+                                                                                disabled={isRenamingDept}
+                                                                                className="bg-slate-100 hover:bg-slate-200 text-slate-600 px-2 py-1.5 rounded-lg text-xs font-bold"
+                                                                                title="إلغاء"
+                                                                            >
+                                                                                إلغاء
+                                                                            </button>
+                                                                        </div>
+                                                                    );
+                                                                }
                                                                 return (
                                                                     <div
                                                                         key={dept.ID || dept.Name}
-                                                                        className={`inline-flex items-center rounded-lg border text-xs font-bold transition-all overflow-hidden ${
+                                                                        className={`flex items-center justify-between gap-2 rounded-xl border text-xs font-bold transition-all overflow-hidden ${
                                                                             isDeptActive
                                                                                 ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                                                                                : 'bg-white text-slate-700 border-indigo-200/90 hover:border-indigo-400'
+                                                                                : 'bg-white text-slate-700 border-indigo-200/80 hover:border-indigo-400'
                                                                         }`}
                                                                     >
                                                                         <button
                                                                             type="button"
                                                                             onClick={() => onSelectCenter && onSelectCenter(centerObj.Name, dept.Name)}
-                                                                            className="px-2.5 py-1.5 flex items-center gap-1.5 text-right"
+                                                                            className="flex-1 min-w-0 px-3 py-2 flex items-center justify-between gap-2 text-right"
                                                                             title={`الدخول إلى ${centerObj.Name} — قسم ${dept.Name}`}
                                                                         >
-                                                                            <span>{dept.Name}</span>
-                                                                            <span className={`text-[10px] px-1.5 py-0.5 rounded tabular-nums ${
+                                                                            <span className="truncate">{dept.Name}</span>
+                                                                            <span className={`text-[10px] px-1.5 py-0.5 rounded tabular-nums shrink-0 ${
                                                                                 isDeptActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
                                                                             }`}>
-                                                                                {dept.sessionsCount ?? 0}
+                                                                                {dept.sessionsCount ?? 0} جلسة
                                                                             </span>
                                                                         </button>
-                                                                        {centerDepts.length > 1 && (
+                                                                        <div className={`flex items-center shrink-0 border-r ${isDeptActive ? 'border-indigo-500/80' : 'border-slate-100'}`}>
                                                                             <button
                                                                                 type="button"
                                                                                 onClick={(e) => {
                                                                                     e.stopPropagation();
-                                                                                    setDeptToDelete({ center: centerObj.Name, department: dept.Name });
+                                                                                    setEditingDeptTarget({ center: centerObj.Name, department: dept.Name });
+                                                                                    setEditingDeptValue(dept.Name);
                                                                                 }}
-                                                                                className={`px-1.5 py-1.5 border-r text-[11px] transition-colors ${
+                                                                                className={`p-2 transition-colors ${
                                                                                     isDeptActive
-                                                                                        ? 'border-indigo-500 text-indigo-100 hover:bg-red-500 hover:text-white'
-                                                                                        : 'border-slate-100 text-slate-400 hover:text-red-600 hover:bg-red-50'
+                                                                                        ? 'text-indigo-100 hover:bg-indigo-500 hover:text-white'
+                                                                                        : 'text-slate-400 hover:text-indigo-600 hover:bg-indigo-50'
                                                                                 }`}
-                                                                                title={`حذف قسم ${dept.Name}`}
+                                                                                title={`تعديل اسم قسم ${dept.Name}`}
                                                                             >
-                                                                                ×
+                                                                                <Icons.Edit />
                                                                             </button>
-                                                                        )}
+                                                                            {centerDepts.length > 1 && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={(e) => {
+                                                                                        e.stopPropagation();
+                                                                                        setDeptToDelete({ center: centerObj.Name, department: dept.Name });
+                                                                                    }}
+                                                                                    className={`p-2 border-r transition-colors ${
+                                                                                        isDeptActive
+                                                                                            ? 'border-indigo-500/80 text-indigo-100 hover:bg-red-500 hover:text-white'
+                                                                                            : 'border-slate-100 text-slate-400 hover:text-red-600 hover:bg-red-50'
+                                                                                    }`}
+                                                                                    title={`حذف قسم ${dept.Name}`}
+                                                                                >
+                                                                                    <Icons.Trash />
+                                                                                </button>
+                                                                            )}
+                                                                        </div>
                                                                     </div>
                                                                 );
                                                             })}
@@ -10297,11 +10389,15 @@
                                                                         if (e.key === 'Enter') {
                                                                             e.preventDefault();
                                                                             handleCreateDepartmentInSettings(centerObj.Name);
+                                                                        } else if (e.key === 'Escape') {
+                                                                            setAddingDeptCenter(null);
+                                                                            setNewDeptName("");
                                                                         }
                                                                     }}
-                                                                    placeholder="اسم القسم (مثل: الجودة، السلامة)..."
+                                                                    placeholder="اسم القسم الجديد (مثل: الجودة، السلامة)..."
                                                                     className="input-base text-xs py-1.5 px-2.5 flex-1 bg-white"
                                                                     disabled={isSavingDept}
+                                                                    autoFocus
                                                                 />
                                                                 <button
                                                                     type="button"
@@ -10922,7 +11018,7 @@
             );
         };
 
-        const CenterLoginPage = ({ centers = [], currentCenter = "", currentDepartment = "", onSelectCenter, onAddCenter, onDeleteCenter, onUpdateCenterTrainingDays, onAddDepartment, onDeleteDepartment, onCloseIfActive, isLoading = false }) => {
+        const CenterLoginPage = ({ centers = [], currentCenter = "", currentDepartment = "", onSelectCenter, onAddCenter, onDeleteCenter, onUpdateCenterTrainingDays, onAddDepartment, onRenameDepartment, onDeleteDepartment, onCloseIfActive, isLoading = false }) => {
             const showToast = useToast();
             const [search, setSearch] = useState("");
             const [newCenterName, setNewCenterName] = useState("");
@@ -10937,6 +11033,9 @@
             const [addingDeptCenter, setAddingDeptCenter] = useState(null);
             const [newDeptName, setNewDeptName] = useState("");
             const [isSavingDept, setIsSavingDept] = useState(false);
+            const [editingDeptTarget, setEditingDeptTarget] = useState(null);
+            const [editingDeptValue, setEditingDeptValue] = useState("");
+            const [isRenamingDept, setIsRenamingDept] = useState(false);
             const [deptToDelete, setDeptToDelete] = useState(null);
             const [isDeletingDept, setIsDeletingDept] = useState(false);
 
@@ -11039,6 +11138,30 @@
                     showToast(err.message || "فشل إضافة القسم", "error");
                 } finally {
                     setIsSavingDept(false);
+                }
+            };
+
+            const handleRenameDepartment = async () => {
+                if (!editingDeptTarget) return;
+                const cleanNew = editingDeptValue.trim();
+                if (!cleanNew) return showToast("يرجى إدخال الاسم الجديد للقسم", "error");
+                if (cleanNew === editingDeptTarget.department) {
+                    setEditingDeptTarget(null);
+                    setEditingDeptValue("");
+                    return;
+                }
+                setIsRenamingDept(true);
+                try {
+                    if (onRenameDepartment) {
+                        await onRenameDepartment(editingDeptTarget.center, editingDeptTarget.department, cleanNew);
+                    }
+                    showToast(`تم تعديل اسم القسم إلى "${cleanNew}" بنجاح`);
+                    setEditingDeptTarget(null);
+                    setEditingDeptValue("");
+                } catch (err) {
+                    showToast(err.message || "فشل تعديل اسم القسم", "error");
+                } finally {
+                    setIsRenamingDept(false);
                 }
             };
 
@@ -11332,7 +11455,7 @@
                                                 <div className="bg-indigo-50/45 border border-indigo-200/75 rounded-xl p-3 space-y-2.5">
                                                     <div className="flex items-center justify-between gap-2">
                                                         <span className="text-[11px] font-bold text-indigo-900">
-                                                            اختر القسم التدريبي للدخول ({centerDepts.length})
+                                                            الأقسام التدريبية ({centerDepts.length})
                                                         </span>
                                                         <button
                                                             type="button"
@@ -11346,57 +11469,123 @@
                                                                 }
                                                             }}
                                                             disabled={isLoading}
-                                                            className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 bg-white hover:bg-indigo-100/70 border border-indigo-200 px-2 py-1 rounded-lg transition-all flex items-center gap-1"
+                                                            className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 bg-white hover:bg-indigo-100/70 border border-indigo-200 px-2.5 py-1 rounded-lg transition-all flex items-center gap-1"
                                                         >
                                                             <Icons.Plus />
                                                             <span>{isAddingDeptHere ? "إغلاق" : "إضافة قسم"}</span>
                                                         </button>
                                                     </div>
 
-                                                    <div className="flex flex-wrap gap-1.5">
+                                                    <div className="space-y-1.5">
                                                         {centerDepts.map(dept => {
                                                             const isDeptActive = isActive && dept.Name === currentDepartment;
+                                                            const isEditingThisDept = editingDeptTarget && editingDeptTarget.center === c.Name && editingDeptTarget.department === dept.Name;
+                                                            if (isEditingThisDept) {
+                                                                return (
+                                                                    <div key={dept.ID || dept.Name} className="flex items-center gap-1.5 bg-white border border-indigo-300 rounded-xl p-1.5 shadow-sm">
+                                                                        <input
+                                                                            type="text"
+                                                                            value={editingDeptValue}
+                                                                            onChange={e => setEditingDeptValue(e.target.value)}
+                                                                            onKeyDown={e => {
+                                                                                if (e.key === 'Enter') {
+                                                                                    e.preventDefault();
+                                                                                    handleRenameDepartment();
+                                                                                } else if (e.key === 'Escape') {
+                                                                                    setEditingDeptTarget(null);
+                                                                                    setEditingDeptValue("");
+                                                                                }
+                                                                            }}
+                                                                            placeholder="اسم القسم..."
+                                                                            className="input-base text-xs py-1.5 px-2.5 flex-1 bg-slate-50 font-bold"
+                                                                            disabled={isRenamingDept}
+                                                                            autoFocus
+                                                                        />
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={handleRenameDepartment}
+                                                                            disabled={isRenamingDept || !editingDeptValue.trim()}
+                                                                            className="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                                                                            title="حفظ الاسم الجديد"
+                                                                        >
+                                                                            {isRenamingDept ? <Icons.Loading /> : <Icons.Check />}
+                                                                            <span>حفظ</span>
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => {
+                                                                                setEditingDeptTarget(null);
+                                                                                setEditingDeptValue("");
+                                                                            }}
+                                                                            disabled={isRenamingDept}
+                                                                            className="bg-slate-100 hover:bg-slate-200 text-slate-600 px-2 py-1.5 rounded-lg text-xs font-bold"
+                                                                            title="إلغاء"
+                                                                        >
+                                                                            إلغاء
+                                                                        </button>
+                                                                    </div>
+                                                                );
+                                                            }
                                                             return (
                                                                 <div
                                                                     key={dept.ID || dept.Name}
-                                                                    className={`inline-flex items-center rounded-lg border text-xs font-bold transition-all overflow-hidden ${
+                                                                    className={`flex items-center justify-between gap-2 rounded-xl border text-xs font-bold transition-all overflow-hidden ${
                                                                         isDeptActive
                                                                             ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                                                                            : 'bg-white text-slate-700 border-indigo-200/90 hover:border-indigo-400 hover:bg-indigo-50/40'
+                                                                            : 'bg-white text-slate-700 border-indigo-200/80 hover:border-indigo-400 hover:bg-indigo-50/30'
                                                                     }`}
                                                                 >
                                                                     <button
                                                                         type="button"
                                                                         onClick={() => onSelectCenter(c.Name, dept.Name)}
                                                                         disabled={isLoading}
-                                                                        className="px-2.5 py-1.5 flex items-center gap-1.5 text-right"
+                                                                        className="flex-1 min-w-0 px-3 py-2 flex items-center justify-between gap-2 text-right"
                                                                         title={`الدخول إلى ${c.Name} — قسم ${dept.Name}`}
                                                                     >
-                                                                        <span>{dept.Name}</span>
-                                                                        <span className={`text-[10px] px-1.5 py-0.5 rounded tabular-nums ${
+                                                                        <span className="truncate">{dept.Name}</span>
+                                                                        <span className={`text-[10px] px-1.5 py-0.5 rounded tabular-nums shrink-0 ${
                                                                             isDeptActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
                                                                         }`}>
-                                                                            {dept.sessionsCount ?? 0}
+                                                                            {dept.sessionsCount ?? 0} جلسة
                                                                         </span>
                                                                     </button>
-                                                                    {centerDepts.length > 1 && (
+                                                                    <div className={`flex items-center shrink-0 border-r ${isDeptActive ? 'border-indigo-500/80' : 'border-slate-100'}`}>
                                                                         <button
                                                                             type="button"
                                                                             onClick={(e) => {
                                                                                 e.stopPropagation();
-                                                                                setDeptToDelete({ center: c.Name, department: dept.Name });
+                                                                                setEditingDeptTarget({ center: c.Name, department: dept.Name });
+                                                                                setEditingDeptValue(dept.Name);
                                                                             }}
                                                                             disabled={isLoading}
-                                                                            className={`px-1.5 py-1.5 border-r text-[11px] transition-colors ${
+                                                                            className={`p-2 transition-colors ${
                                                                                 isDeptActive
-                                                                                    ? 'border-indigo-500 text-indigo-100 hover:bg-red-500 hover:text-white'
-                                                                                    : 'border-slate-100 text-slate-400 hover:text-red-600 hover:bg-red-50'
+                                                                                    ? 'text-indigo-100 hover:bg-indigo-500 hover:text-white'
+                                                                                    : 'text-slate-400 hover:text-indigo-600 hover:bg-indigo-50'
                                                                             }`}
-                                                                            title={`حذف قسم ${dept.Name}`}
+                                                                            title={`تعديل اسم قسم ${dept.Name}`}
                                                                         >
-                                                                            ×
+                                                                            <Icons.Edit />
                                                                         </button>
-                                                                    )}
+                                                                        {centerDepts.length > 1 && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    setDeptToDelete({ center: c.Name, department: dept.Name });
+                                                                                }}
+                                                                                disabled={isLoading}
+                                                                                className={`p-2 border-r transition-colors ${
+                                                                                    isDeptActive
+                                                                                        ? 'border-indigo-500/80 text-indigo-100 hover:bg-red-500 hover:text-white'
+                                                                                        : 'border-slate-100 text-slate-400 hover:text-red-600 hover:bg-red-50'
+                                                                                }`}
+                                                                                title={`حذف قسم ${dept.Name}`}
+                                                                            >
+                                                                                <Icons.Trash />
+                                                                            </button>
+                                                                        )}
+                                                                    </div>
                                                                 </div>
                                                             );
                                                         })}
@@ -11412,11 +11601,15 @@
                                                                     if (e.key === 'Enter') {
                                                                         e.preventDefault();
                                                                         handleCreateDepartment(c.Name);
+                                                                    } else if (e.key === 'Escape') {
+                                                                        setAddingDeptCenter(null);
+                                                                        setNewDeptName("");
                                                                     }
                                                                 }}
                                                                 placeholder="اسم القسم الجديد (مثل: الجودة)..."
                                                                 className="input-base text-xs py-1.5 px-2.5 flex-1 bg-white"
                                                                 disabled={isSavingDept}
+                                                                autoFocus
                                                             />
                                                             <button
                                                                 type="button"
@@ -11698,6 +11891,45 @@
                 return res;
             };
 
+            const handleRenameDepartment = async (centerName, oldName, newName) => {
+                const cleanCenter = String(centerName || currentCenter || data?.currentCenter || "").trim();
+                const cleanOld = String(oldName || "").trim();
+                const cleanNew = String(newName || "").trim();
+                if (!cleanCenter || !cleanOld || !cleanNew) {
+                    throw new Error("يرجى إدخال الاسم الجديد للقسم");
+                }
+                const res = await runServer('renameDepartment', {
+                    center: cleanCenter,
+                    oldName: cleanOld,
+                    newName: cleanNew
+                });
+                const updatedCenters = Array.isArray(res?.centers) ? res.centers : null;
+                const updatedDepts = Array.isArray(res?.departments) ? res.departments : null;
+                if (updatedCenters) {
+                    setCenters(updatedCenters);
+                }
+                const activeCenterKey = (currentCenter || data?.currentCenter || "").trim();
+                const activeDeptKey = (currentDepartment || data?.currentDepartment || DEFAULT_DEPARTMENT).trim();
+                if (cleanCenter === activeCenterKey && cleanOld === activeDeptKey) {
+                    try {
+                        localStorage.setItem('infection_training_current_department', cleanNew);
+                    } catch (e) {}
+                    setCurrentDepartment(cleanNew);
+                    await loadDataForCenter(cleanCenter, cleanNew, false, true);
+                } else {
+                    setData(prev => {
+                        if (!prev) return prev;
+                        const next = { ...prev };
+                        if (updatedCenters) next.centers = updatedCenters;
+                        if (cleanCenter === activeCenterKey && updatedDepts) {
+                            next.departments = updatedDepts;
+                        }
+                        return next;
+                    });
+                }
+                return res;
+            };
+
             const handleDeleteDepartment = async (centerName, departmentName) => {
                 const cleanCenter = String(centerName || currentCenter || data?.currentCenter || "").trim();
                 const cleanDept = String(departmentName || "").trim();
@@ -11839,6 +12071,7 @@
                             onDeleteCenter={handleDeleteCenter}
                             onUpdateCenterTrainingDays={handleUpdateCenterTrainingDays}
                             onAddDepartment={handleAddDepartment}
+                            onRenameDepartment={handleRenameDepartment}
                             onDeleteDepartment={handleDeleteDepartment}
                             onCloseIfActive={() => setShowCenterLogin(false)}
                             isLoading={isLoadingCenter}
@@ -12004,6 +12237,7 @@
                                         onDeleteCenter={handleDeleteCenter}
                                         onUpdateCenterTrainingDays={handleUpdateCenterTrainingDays}
                                         onAddDepartment={handleAddDepartment}
+                                        onRenameDepartment={handleRenameDepartment}
                                         onDeleteDepartment={handleDeleteDepartment}
                                     />
                                 )}

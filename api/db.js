@@ -682,6 +682,88 @@ export async function addDepartmentDb(centerName, departmentName) {
 }
 
 /**
+ * Renames a department inside a specific center and migrates all its logs, plans, and settings
+ */
+export async function renameDepartmentDb(centerName, oldName, newName) {
+  await createTablesAndMigrate();
+  const cleanCenter = String(centerName || "").trim() || await getDefaultCenterDb();
+  const cleanOld = normalizeDepartmentName(oldName);
+  const cleanNew = normalizeDepartmentName(newName);
+
+  if (!cleanOld) {
+    throw new Error("يرجى تحديد القسم المراد تعديله");
+  }
+  if (!cleanNew) {
+    throw new Error("يرجى إدخال الاسم الجديد للقسم");
+  }
+  if (cleanOld === cleanNew) {
+    const centers = await getCentersDb(true);
+    const foundCenter = centers.find(c => c.Name === cleanCenter);
+    return {
+      centers,
+      departments: foundCenter?.departments || [],
+      oldDepartment: cleanOld,
+      newDepartment: cleanNew,
+      center: cleanCenter
+    };
+  }
+
+  const [existingOld, existingNew] = await Promise.all([
+    db.execute({
+      sql: "SELECT ID FROM Training_Departments WHERE Center = ? AND Name = ? LIMIT 1;",
+      args: [cleanCenter, cleanOld]
+    }),
+    db.execute({
+      sql: "SELECT ID FROM Training_Departments WHERE Center = ? AND Name = ? LIMIT 1;",
+      args: [cleanCenter, cleanNew]
+    })
+  ]);
+
+  if (existingOld.rows.length === 0) {
+    throw new Error(`القسم "${cleanOld}" غير موجود في هذا المركز`);
+  }
+  if (existingNew.rows.length > 0) {
+    throw new Error(`يوجد بالفعل قسم باسم "${cleanNew}" داخل هذا المركز`);
+  }
+
+  await db.batch([
+    {
+      sql: "UPDATE Training_Departments SET Name = ? WHERE Center = ? AND Name = ?;",
+      args: [cleanNew, cleanCenter, cleanOld]
+    },
+    {
+      sql: "UPDATE Training_TrainingLogs SET Department = ? WHERE Center = ? AND Department = ?;",
+      args: [cleanNew, cleanCenter, cleanOld]
+    },
+    {
+      sql: "UPDATE Training_TrainingPlan SET Department = ? WHERE Center = ? AND Department = ?;",
+      args: [cleanNew, cleanCenter, cleanOld]
+    },
+    {
+      sql: "UPDATE Training_Settings SET Department = ? WHERE Center = ? AND Department = ?;",
+      args: [cleanNew, cleanCenter, cleanOld]
+    },
+    {
+      sql: "UPDATE Training_Settings SET Value = ? WHERE Center = ? AND Department = ? AND Type = 'IC_Manager_Title' AND Value = ?;",
+      args: [`مدير قسم ${cleanNew}`, cleanCenter, cleanNew, `مدير قسم ${cleanOld}`]
+    }
+  ], "write");
+
+  invalidateCache(cleanCenter);
+  invalidateCentersCache();
+
+  const centers = await getCentersDb(true);
+  const foundCenter = centers.find(c => c.Name === cleanCenter);
+  return {
+    centers,
+    departments: foundCenter?.departments || [],
+    oldDepartment: cleanOld,
+    newDepartment: cleanNew,
+    center: cleanCenter
+  };
+}
+
+/**
  * Deletes a department and all training logs, plans, and department-scoped settings belonging to it
  */
 export async function deleteDepartmentDb(centerName, departmentName) {

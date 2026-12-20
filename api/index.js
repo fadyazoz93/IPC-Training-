@@ -28,6 +28,7 @@ import {
   deleteCenterDb,
   getDepartmentsDb,
   addDepartmentDb,
+  renameDepartmentDb,
   deleteDepartmentDb,
   saveVisitDaysDb
 } from './db.js';
@@ -83,6 +84,12 @@ app.post('/api/gas', async (req, res) => {
       const targetCenter = (args[0] && typeof args[0] === 'object' && args[0].center) ? args[0].center : (typeof args[1] === 'string' ? args[0] : activeCenter);
       const deptName = (args[0] && typeof args[0] === 'object') ? (args[0].department || args[0].name) : (typeof args[1] === 'string' ? args[1] : args[0]);
       result = await addDepartmentDb(targetCenter, deptName);
+    } else if (func === 'renameDepartment') {
+      const payload = (args[0] && typeof args[0] === 'object') ? args[0] : null;
+      const targetCenter = payload?.center || (typeof args[2] === 'string' ? args[0] : activeCenter);
+      const oldName = payload ? (payload.oldName || payload.oldDepartment || payload.department) : (typeof args[2] === 'string' ? args[1] : args[0]);
+      const newName = payload ? (payload.newName || payload.newDepartment || payload.name) : (typeof args[2] === 'string' ? args[2] : args[1]);
+      result = await renameDepartmentDb(targetCenter, oldName, newName);
     } else if (func === 'deleteDepartment') {
       const targetCenter = (args[0] && typeof args[0] === 'object' && args[0].center) ? args[0].center : (typeof args[1] === 'string' ? args[0] : activeCenter);
       const deptName = (args[0] && typeof args[0] === 'object') ? (args[0].department || args[0].name) : (typeof args[1] === 'string' ? args[1] : args[0]);
