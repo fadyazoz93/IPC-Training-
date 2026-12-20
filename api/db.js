@@ -49,9 +49,38 @@ export const db = {
 };
 
 // ==============================================================================
-// In-Memory Cache Partitioned By Center (Zero Row Reads on Cache Hit)
+// Multi-Department Constants & Helpers
 // ==============================================================================
-let inMemoryCache = {}; // centerName -> { data, expiresAt }
+export const DEFAULT_DEPARTMENT = "مكافحة العدوى";
+const DEFAULT_STARTER_DEPARTMENTS = ["مكافحة العدوى", "الدواء"];
+const DEPARTMENT_SETTING_TYPES = new Set([
+  'Policy',
+  'Trainer',
+  'IC_Manager_Title',
+  'IC_Manager_Name',
+  'Google_Sheet_ID'
+]);
+
+export function isDepartmentSettingType(type) {
+  return DEPARTMENT_SETTING_TYPES.has(String(type || "").trim());
+}
+
+function normalizeDepartmentName(dept) {
+  const clean = String(dept || "").trim();
+  if (!clean || clean.includes('[object')) return "";
+  return clean;
+}
+
+function makeCacheKey(center = "", department = DEFAULT_DEPARTMENT) {
+  const cKey = String(center || "").trim();
+  const dKey = normalizeDepartmentName(department) || DEFAULT_DEPARTMENT;
+  return `${cKey}::${dKey}`;
+}
+
+// ==============================================================================
+// In-Memory Cache Partitioned By Center + Department (Zero Row Reads on Cache Hit)
+// ==============================================================================
+let inMemoryCache = {}; // "centerName::deptName" -> { data, expiresAt }
 let centersCache = null; // { data, expiresAt }
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes TTL
 
@@ -59,27 +88,38 @@ export function invalidateCentersCache() {
   centersCache = null;
 }
 
-export function invalidateCache(center = null) {
+export function invalidateCache(center = null, department = null) {
   if (center && typeof center === 'string') {
-    delete inMemoryCache[center.trim()];
+    const cleanCenter = center.trim();
+    const cleanDept = normalizeDepartmentName(department);
+    if (cleanDept) {
+      delete inMemoryCache[makeCacheKey(cleanCenter, cleanDept)];
+    } else {
+      const prefix = `${cleanCenter}::`;
+      for (const k of Object.keys(inMemoryCache)) {
+        if (k === cleanCenter || k.startsWith(prefix)) {
+          delete inMemoryCache[k];
+        }
+      }
+    }
   } else {
     inMemoryCache = {};
     centersCache = null;
   }
 }
 
-export function getCachedData(center = "") {
-  const cKey = String(center || "").trim();
-  const entry = inMemoryCache[cKey];
+export function getCachedData(center = "", department = DEFAULT_DEPARTMENT) {
+  const key = makeCacheKey(center, department);
+  const entry = inMemoryCache[key];
   if (entry && Date.now() < entry.expiresAt) {
     return entry.data;
   }
   return null;
 }
 
-export function setCacheData(center, data) {
-  const cKey = String(center || "").trim();
-  inMemoryCache[cKey] = {
+export function setCacheData(center, data, department = DEFAULT_DEPARTMENT) {
+  const key = makeCacheKey(center, department);
+  inMemoryCache[key] = {
     data,
     expiresAt: Date.now() + CACHE_TTL_MS
   };
@@ -134,6 +174,16 @@ export async function createTablesAndMigrate() {
       `);
 
       await db.execute(`
+        CREATE TABLE IF NOT EXISTS Training_Departments (
+          ID TEXT PRIMARY KEY,
+          Name TEXT NOT NULL,
+          Center TEXT NOT NULL,
+          CreatedAt TEXT,
+          UNIQUE(Center, Name)
+        );
+      `);
+
+      await db.execute(`
         CREATE TABLE IF NOT EXISTS Training_Employees (
           ID TEXT PRIMARY KEY,
           Name TEXT NOT NULL,
@@ -154,7 +204,8 @@ export async function createTablesAndMigrate() {
           TraineeName TEXT NOT NULL,
           Trainer TEXT NOT NULL,
           Timestamp TEXT NOT NULL,
-          Center TEXT
+          Center TEXT,
+          Department TEXT
         );
       `);
 
@@ -162,7 +213,8 @@ export async function createTablesAndMigrate() {
         CREATE TABLE IF NOT EXISTS Training_Settings (
           Type TEXT NOT NULL,
           Value TEXT NOT NULL,
-          Center TEXT
+          Center TEXT,
+          Department TEXT
         );
       `);
 
@@ -173,17 +225,21 @@ export async function createTablesAndMigrate() {
           Category TEXT NOT NULL,
           Policies TEXT NOT NULL,
           Year TEXT NOT NULL,
-          Center TEXT
+          Center TEXT,
+          Department TEXT
         );
       `);
 
-      // Ensure Center, Year & TrainingDays columns exist if tables were created in an older schema
+      // Ensure Center, Year, TrainingDays & Department columns exist if tables were created in an older schema
       const alterQueries = [
         "ALTER TABLE Training_Centers ADD COLUMN TrainingDays TEXT;",
         "ALTER TABLE Training_Employees ADD COLUMN Center TEXT;",
         "ALTER TABLE Training_TrainingLogs ADD COLUMN Center TEXT;",
+        "ALTER TABLE Training_TrainingLogs ADD COLUMN Department TEXT;",
         "ALTER TABLE Training_Settings ADD COLUMN Center TEXT;",
+        "ALTER TABLE Training_Settings ADD COLUMN Department TEXT;",
         "ALTER TABLE Training_TrainingPlan ADD COLUMN Center TEXT;",
+        "ALTER TABLE Training_TrainingPlan ADD COLUMN Department TEXT;",
         "ALTER TABLE Training_TrainingPlan ADD COLUMN Year TEXT;"
       ];
 
@@ -198,6 +254,8 @@ export async function createTablesAndMigrate() {
       // 2. Mandatory Single & Composite Indexes (Center-leading for Search Instead of Scan)
       const indexQueries = [
         `CREATE INDEX IF NOT EXISTS idx_centers_name ON Training_Centers (Name);`,
+        `CREATE INDEX IF NOT EXISTS idx_depts_center ON Training_Departments (Center);`,
+        `CREATE INDEX IF NOT EXISTS idx_depts_center_name ON Training_Departments (Center, Name);`,
         `CREATE INDEX IF NOT EXISTS idx_emp_center ON Training_Employees (Center);`,
         `CREATE INDEX IF NOT EXISTS idx_emp_center_cat ON Training_Employees (Center, Category);`,
         `CREATE INDEX IF NOT EXISTS idx_emp_center_name ON Training_Employees (Center, Name);`,
@@ -205,6 +263,7 @@ export async function createTablesAndMigrate() {
         `CREATE INDEX IF NOT EXISTS idx_emp_name ON Training_Employees (Name);`,
 
         `CREATE INDEX IF NOT EXISTS idx_logs_center ON Training_TrainingLogs (Center);`,
+        `CREATE INDEX IF NOT EXISTS idx_logs_center_dept ON Training_TrainingLogs (Center, Department);`,
         `CREATE INDEX IF NOT EXISTS idx_logs_center_date ON Training_TrainingLogs (Center, Date);`,
         `CREATE INDEX IF NOT EXISTS idx_logs_center_ym ON Training_TrainingLogs (Center, Year, Month);`,
         `CREATE INDEX IF NOT EXISTS idx_logs_center_cat ON Training_TrainingLogs (Center, Category);`,
@@ -219,10 +278,12 @@ export async function createTablesAndMigrate() {
         `CREATE INDEX IF NOT EXISTS idx_logs_session ON Training_TrainingLogs (Date, Category, Policies, Trainer);`,
 
         `CREATE INDEX IF NOT EXISTS idx_settings_center ON Training_Settings (Center);`,
+        `CREATE INDEX IF NOT EXISTS idx_settings_center_dept ON Training_Settings (Center, Department);`,
         `CREATE INDEX IF NOT EXISTS idx_settings_center_type ON Training_Settings (Center, Type, Value);`,
         `CREATE INDEX IF NOT EXISTS idx_settings_type ON Training_Settings (Type);`,
 
         `CREATE INDEX IF NOT EXISTS idx_plan_center ON Training_TrainingPlan (Center);`,
+        `CREATE INDEX IF NOT EXISTS idx_plan_center_dept ON Training_TrainingPlan (Center, Department);`,
         `CREATE INDEX IF NOT EXISTS idx_plan_center_lookup ON Training_TrainingPlan (Center, Year, Category, Month);`,
         `CREATE INDEX IF NOT EXISTS idx_plan_lookup ON Training_TrainingPlan (Year, Month, Category);`,
         `CREATE INDEX IF NOT EXISTS idx_plan_year ON Training_TrainingPlan (Year);`
@@ -230,7 +291,7 @@ export async function createTablesAndMigrate() {
 
       await db.batch(indexQueries, "write");
 
-      // 3. Ensure at least one default center exists and backfill any NULL/empty Center rows using indexed lookups
+      // 3. Ensure at least one default center exists and backfill any NULL/empty Center & Department rows
       const centersRes = await db.execute("SELECT Name FROM Training_Centers ORDER BY CreatedAt ASC LIMIT 1;");
       let defaultCenterName = centersRes.rows[0]?.Name ? String(centersRes.rows[0].Name).trim() : "";
 
@@ -250,11 +311,23 @@ export async function createTablesAndMigrate() {
         });
       }
 
-      // Indexed backfill ONLY for rows where Center IS NULL or '' (O(1) via idx_*_center if none exist)
+      // Indexed backfill ONLY for rows where Center or Department IS NULL or ''
       await db.batch([
         { sql: "UPDATE Training_Employees SET Center = ? WHERE Center IS NULL OR Center = '';", args: [defaultCenterName] },
         { sql: "UPDATE Training_TrainingLogs SET Center = ? WHERE Center IS NULL OR Center = '';", args: [defaultCenterName] },
+        { sql: "UPDATE Training_TrainingLogs SET Department = ? WHERE Department IS NULL OR Department = '';", args: [DEFAULT_DEPARTMENT] },
         { sql: "UPDATE Training_Settings SET Center = ? WHERE Center IS NULL OR Center = '';", args: [defaultCenterName] },
+        {
+          sql: `UPDATE Training_Settings
+                SET Department = ?
+                WHERE (Department IS NULL OR Department = '')
+                  AND Type IN ('Policy', 'Trainer', 'IC_Manager_Title', 'IC_Manager_Name', 'Google_Sheet_ID');`,
+          args: [DEFAULT_DEPARTMENT]
+        },
+        {
+          sql: "UPDATE Training_Settings SET Department = '' WHERE Department IS NULL;",
+          args: []
+        },
         {
           sql: `UPDATE Training_Centers
                 SET TrainingDays = COALESCE(
@@ -264,8 +337,32 @@ export async function createTablesAndMigrate() {
                 WHERE TrainingDays IS NULL;`,
           args: []
         },
-        { sql: "UPDATE Training_TrainingPlan SET Center = ? WHERE Center IS NULL OR Center = '';", args: [defaultCenterName] }
+        { sql: "UPDATE Training_TrainingPlan SET Center = ? WHERE Center IS NULL OR Center = '';", args: [defaultCenterName] },
+        { sql: "UPDATE Training_TrainingPlan SET Department = ? WHERE Department IS NULL OR Department = '';", args: [DEFAULT_DEPARTMENT] }
       ], "write");
+
+      // 3b. Ensure every registered center has starter departments if it currently has zero departments
+      const [allCentersRes, existingDeptsRes] = await Promise.all([
+        db.execute("SELECT Name FROM Training_Centers ORDER BY CreatedAt ASC;"),
+        db.execute("SELECT DISTINCT Center FROM Training_Departments;")
+      ]);
+      const centersWithDepts = new Set(existingDeptsRes.rows.map(r => String(r.Center || "").trim()));
+      const seedDeptBatch = [];
+      const nowIso = new Date().toISOString();
+      for (const row of allCentersRes.rows) {
+        const cName = String(row.Name || "").trim();
+        if (!cName || centersWithDepts.has(cName)) continue;
+        for (const deptName of DEFAULT_STARTER_DEPARTMENTS) {
+          const deptId = Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
+          seedDeptBatch.push({
+            sql: "INSERT OR IGNORE INTO Training_Departments (ID, Name, Center, CreatedAt) VALUES (?, ?, ?, ?);",
+            args: [deptId, deptName, cName, nowIso]
+          });
+        }
+      }
+      if (seedDeptBatch.length > 0) {
+        await db.batch(seedDeptBatch, "write");
+      }
 
       // 4. Check if settings table has any rows for default center to trigger initial seed
       const settingsCheckResult = await db.execute({
@@ -275,19 +372,19 @@ export async function createTablesAndMigrate() {
 
       if (settingsCheckResult.rows.length === 0) {
         const defaultSettings = [
-          ["Hospital_Name", defaultCenterName],
-          ["Policy", "غسل الأيدي"],
-          ["Trainer", "مدرب مكافحة العدوى"],
-          ["Category", "تمريض"],
-          ["Category", "أطباء"],
-          ["Category", "عمال"],
-          ["Category", "إداريين"]
+          ["Hospital_Name", defaultCenterName, ""],
+          ["Policy", "غسل الأيدي", DEFAULT_DEPARTMENT],
+          ["Trainer", "مدرب مكافحة العدوى", DEFAULT_DEPARTMENT],
+          ["Category", "تمريض", ""],
+          ["Category", "أطباء", ""],
+          ["Category", "عمال", ""],
+          ["Category", "إداريين", ""]
         ];
 
         await db.batch(
-          defaultSettings.map(([type, val]) => ({
-            sql: "INSERT INTO Training_Settings (Type, Value, Center) VALUES (?, ?, ?)",
-            args: [type, val, defaultCenterName]
+          defaultSettings.map(([type, val, dept]) => ({
+            sql: "INSERT INTO Training_Settings (Type, Value, Center, Department) VALUES (?, ?, ?, ?)",
+            args: [type, val, defaultCenterName, dept]
           })),
           "write"
         );
@@ -394,7 +491,26 @@ export async function getDefaultCenterDb() {
 }
 
 /**
- * Fetches all registered centers with their employee & session counts.
+ * Returns default/first department name for a given center
+ */
+async function getDefaultDepartmentForCenterDb(centerName) {
+  try {
+    const cleanCenter = String(centerName || "").trim();
+    if (cleanCenter) {
+      const res = await db.execute({
+        sql: "SELECT Name FROM Training_Departments WHERE Center = ? ORDER BY CreatedAt ASC LIMIT 1;",
+        args: [cleanCenter]
+      });
+      if (res.rows.length > 0 && res.rows[0].Name) {
+        return String(res.rows[0].Name).trim();
+      }
+    }
+  } catch (e) {}
+  return DEFAULT_DEPARTMENT;
+}
+
+/**
+ * Fetches all registered centers with their employee counts, session counts, and departments list.
  * Uses In-Memory Cache and covering index GROUP BY queries (no full table scans).
  */
 export async function getCentersDb(forceRefresh = false) {
@@ -404,19 +520,20 @@ export async function getCentersDb(forceRefresh = false) {
 
   await createTablesAndMigrate();
 
-  const [centersRes, empCountsRes, sessionCountsRes, visitDaysSettingsRes] = await Promise.all([
+  const [centersRes, empCountsRes, sessionCountsRes, visitDaysSettingsRes, deptsRes] = await Promise.all([
     db.execute("SELECT ID, Name, CreatedAt, TrainingDays FROM Training_Centers ORDER BY CreatedAt ASC;"),
     db.execute("SELECT Center, COUNT(*) as count FROM Training_Employees GROUP BY Center;"),
     db.execute(`
-      SELECT Center, COUNT(*) as count
+      SELECT Center, COALESCE(NULLIF(TRIM(Department), ''), '${DEFAULT_DEPARTMENT}') as Department, COUNT(*) as count
       FROM (
-        SELECT Center, Date, Category, Policies, Trainer
+        SELECT Center, COALESCE(NULLIF(TRIM(Department), ''), '${DEFAULT_DEPARTMENT}') as Department, Date, Category, Policies, Trainer
         FROM Training_TrainingLogs
-        GROUP BY Center, Date, Category, Policies, Trainer
+        GROUP BY Center, COALESCE(NULLIF(TRIM(Department), ''), '${DEFAULT_DEPARTMENT}'), Date, Category, Policies, Trainer
       )
-      GROUP BY Center;
+      GROUP BY Center, Department;
     `),
-    db.execute("SELECT Center, Value FROM Training_Settings WHERE Type = 'Visit_Days';")
+    db.execute("SELECT Center, Value FROM Training_Settings WHERE Type = 'Visit_Days';"),
+    db.execute("SELECT ID, Name, Center, CreatedAt FROM Training_Departments ORDER BY CreatedAt ASC;")
   ]);
 
   const empCountMap = new Map();
@@ -426,15 +543,36 @@ export async function getCentersDb(forceRefresh = false) {
   }
 
   const sessionCountMap = new Map();
+  const deptSessionCountMap = new Map();
   for (const r of sessionCountsRes.rows) {
     const cName = String(r.Center || "").trim();
-    if (cName) sessionCountMap.set(cName, (sessionCountMap.get(cName) || 0) + Number(r.count || 0));
+    const dName = String(r.Department || DEFAULT_DEPARTMENT).trim() || DEFAULT_DEPARTMENT;
+    const cnt = Number(r.count || 0);
+    if (cName) {
+      sessionCountMap.set(cName, (sessionCountMap.get(cName) || 0) + cnt);
+      const dk = `${cName}::${dName}`;
+      deptSessionCountMap.set(dk, (deptSessionCountMap.get(dk) || 0) + cnt);
+    }
   }
 
   const visitDaysMap = new Map();
   for (const r of visitDaysSettingsRes.rows) {
     const cName = String(r.Center || "").trim();
     if (cName) visitDaysMap.set(cName, String(r.Value || ""));
+  }
+
+  const deptsByCenter = new Map();
+  for (const r of deptsRes.rows) {
+    const cName = String(r.Center || "").trim();
+    const dName = String(r.Name || "").trim();
+    if (!cName || !dName) continue;
+    if (!deptsByCenter.has(cName)) deptsByCenter.set(cName, []);
+    deptsByCenter.get(cName).push({
+      ID: String(r.ID || ""),
+      Name: dName,
+      CreatedAt: String(r.CreatedAt || ""),
+      sessionsCount: deptSessionCountMap.get(`${cName}::${dName}`) || 0
+    });
   }
 
   const centers = [];
@@ -446,13 +584,23 @@ export async function getCentersDb(forceRefresh = false) {
       ? String(row.TrainingDays)
       : (visitDaysMap.get(name) || "");
 
+    const centerDepartments = deptsByCenter.get(name) || [
+      {
+        ID: `default-${name}`,
+        Name: DEFAULT_DEPARTMENT,
+        CreatedAt: String(row.CreatedAt || ""),
+        sessionsCount: deptSessionCountMap.get(`${name}::${DEFAULT_DEPARTMENT}`) || 0
+      }
+    ];
+
     centers.push({
       ID: String(row.ID || ""),
       Name: name,
       CreatedAt: String(row.CreatedAt || ""),
       trainingDays: normalizeVisitDays(rawTrainingDays),
       employeesCount: empCountMap.get(name) || 0,
-      sessionsCount: sessionCountMap.get(name) || 0
+      sessionsCount: sessionCountMap.get(name) || 0,
+      departments: centerDepartments
     });
   }
 
@@ -465,7 +613,115 @@ export async function getCentersDb(forceRefresh = false) {
 }
 
 /**
- * Adds a new center (with optional weekly trainingDays) and seeds basic default settings for it
+ * Returns all departments belonging to a specific center
+ */
+export async function getDepartmentsDb(centerArg = "") {
+  await createTablesAndMigrate();
+  const center = String(centerArg || "").trim() || await getDefaultCenterDb();
+  const centersList = await getCentersDb(false);
+  const found = centersList.find(c => c.Name === center);
+  if (found && Array.isArray(found.departments)) {
+    return found.departments;
+  }
+  const res = await db.execute({
+    sql: "SELECT ID, Name, CreatedAt FROM Training_Departments WHERE Center = ? ORDER BY CreatedAt ASC;",
+    args: [center]
+  });
+  return res.rows.map(r => ({
+    ID: String(r.ID || ""),
+    Name: String(r.Name || "").trim(),
+    CreatedAt: String(r.CreatedAt || ""),
+    sessionsCount: 0
+  }));
+}
+
+/**
+ * Adds a new department inside a specific center
+ */
+export async function addDepartmentDb(centerName, departmentName) {
+  await createTablesAndMigrate();
+  const cleanCenter = String(centerName || "").trim() || await getDefaultCenterDb();
+  const cleanDept = normalizeDepartmentName(departmentName);
+  if (!cleanDept) {
+    throw new Error("يرجى إدخال اسم القسم الجديد");
+  }
+
+  const existing = await db.execute({
+    sql: "SELECT Name FROM Training_Departments WHERE Center = ? AND Name = ? LIMIT 1;",
+    args: [cleanCenter, cleanDept]
+  });
+  if (existing.rows.length > 0) {
+    throw new Error(`القسم "${cleanDept}" مسجل بالفعل داخل هذا المركز`);
+  }
+
+  const deptId = Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
+  const nowIso = new Date().toISOString();
+
+  await db.batch([
+    {
+      sql: "INSERT INTO Training_Departments (ID, Name, Center, CreatedAt) VALUES (?, ?, ?, ?);",
+      args: [deptId, cleanDept, cleanCenter, nowIso]
+    },
+    {
+      sql: "INSERT INTO Training_Settings (Type, Value, Center, Department) VALUES ('IC_Manager_Title', ?, ?, ?);",
+      args: [`مدير قسم ${cleanDept}`, cleanCenter, cleanDept]
+    }
+  ], "write");
+
+  invalidateCache(cleanCenter);
+  invalidateCentersCache();
+
+  const centers = await getCentersDb(true);
+  const foundCenter = centers.find(c => c.Name === cleanCenter);
+  return {
+    centers,
+    departments: foundCenter?.departments || [],
+    addedDepartment: cleanDept,
+    center: cleanCenter
+  };
+}
+
+/**
+ * Deletes a department and all training logs, plans, and department-scoped settings belonging to it
+ */
+export async function deleteDepartmentDb(centerName, departmentName) {
+  await createTablesAndMigrate();
+  const cleanCenter = String(centerName || "").trim() || await getDefaultCenterDb();
+  const cleanDept = normalizeDepartmentName(departmentName);
+  if (!cleanDept) {
+    throw new Error("يرجى تحديد اسم القسم المراد حذفه");
+  }
+
+  const allDepts = await db.execute({
+    sql: "SELECT Name FROM Training_Departments WHERE Center = ?;",
+    args: [cleanCenter]
+  });
+  if (allDepts.rows.length <= 1) {
+    throw new Error("لا يمكن حذف القسم الوحيد في المركز — يجب وجود قسم واحد على الأقل");
+  }
+
+  await db.batch([
+    { sql: "DELETE FROM Training_TrainingLogs WHERE Center = ? AND Department = ?;", args: [cleanCenter, cleanDept] },
+    { sql: "DELETE FROM Training_TrainingPlan WHERE Center = ? AND Department = ?;", args: [cleanCenter, cleanDept] },
+    { sql: "DELETE FROM Training_Settings WHERE Center = ? AND Department = ?;", args: [cleanCenter, cleanDept] },
+    { sql: "DELETE FROM Training_Departments WHERE Center = ? AND Name = ?;", args: [cleanCenter, cleanDept] }
+  ], "write");
+
+  invalidateCache(cleanCenter);
+  invalidateCentersCache();
+
+  const centers = await getCentersDb(true);
+  const foundCenter = centers.find(c => c.Name === cleanCenter);
+  return {
+    centers,
+    departments: foundCenter?.departments || [],
+    deletedDepartment: cleanDept,
+    center: cleanCenter
+  };
+}
+
+/**
+ * Adds a new center (with optional weekly trainingDays) and seeds starter departments & basic settings
  */
 export async function addCenterDb(centerName, trainingDaysArg = []) {
   if (!centerName || !String(centerName).trim()) {
@@ -485,25 +741,32 @@ export async function addCenterDb(centerName, trainingDaysArg = []) {
   }
 
   const id = Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
+  const nowIso = new Date().toISOString();
   const defaultSettings = [
-    ["Hospital_Name", cleanName],
-    ["Visit_Days", serializedDays],
-    ["Policy", "غسل الأيدي"],
-    ["Trainer", "مدرب مكافحة العدوى"],
-    ["Category", "تمريض"],
-    ["Category", "أطباء"],
-    ["Category", "عمال"],
-    ["Category", "إداريين"]
+    ["Hospital_Name", cleanName, ""],
+    ["Visit_Days", serializedDays, ""],
+    ["Policy", "غسل الأيدي", DEFAULT_DEPARTMENT],
+    ["Trainer", "مدرب مكافحة العدوى", DEFAULT_DEPARTMENT],
+    ["Category", "تمريض", ""],
+    ["Category", "أطباء", ""],
+    ["Category", "عمال", ""],
+    ["Category", "إداريين", ""]
   ];
+
+  const deptStmts = DEFAULT_STARTER_DEPARTMENTS.map(deptName => ({
+    sql: "INSERT INTO Training_Departments (ID, Name, Center, CreatedAt) VALUES (?, ?, ?, ?);",
+    args: [Math.random().toString(36).substr(2, 9) + Date.now().toString(36), deptName, cleanName, nowIso]
+  }));
 
   await db.batch([
     {
       sql: "INSERT INTO Training_Centers (ID, Name, CreatedAt, TrainingDays) VALUES (?, ?, ?, ?);",
-      args: [id, cleanName, new Date().toISOString(), serializedDays]
+      args: [id, cleanName, nowIso, serializedDays]
     },
-    ...defaultSettings.map(([type, val]) => ({
-      sql: "INSERT INTO Training_Settings (Type, Value, Center) VALUES (?, ?, ?);",
-      args: [type, val, cleanName]
+    ...deptStmts,
+    ...defaultSettings.map(([type, val, dept]) => ({
+      sql: "INSERT INTO Training_Settings (Type, Value, Center, Department) VALUES (?, ?, ?, ?);",
+      args: [type, val, cleanName, dept]
     }))
   ], "write");
 
@@ -527,6 +790,7 @@ export async function deleteCenterDb(centerName) {
     { sql: "DELETE FROM Training_TrainingLogs WHERE Center = ?;", args: [cleanName] },
     { sql: "DELETE FROM Training_TrainingPlan WHERE Center = ?;", args: [cleanName] },
     { sql: "DELETE FROM Training_Settings WHERE Center = ?;", args: [cleanName] },
+    { sql: "DELETE FROM Training_Departments WHERE Center = ?;", args: [cleanName] },
     { sql: "DELETE FROM Training_Centers WHERE Name = ?;", args: [cleanName] }
   ], "write");
 
@@ -537,29 +801,38 @@ export async function deleteCenterDb(centerName) {
 }
 
 /**
- * Fetches all database tables strictly isolated by Center.
+ * Fetches all database tables strictly isolated by Center + Department
+ * (while keeping Employees, Center Name, Logos, Categories & TrainingDays shared per Center).
  * Uses In-Memory Cache-Aside BEFORE touching the database (0 row reads on cache hit).
  */
 export async function getAllDataDb(options = {}) {
   let targetCenter = "";
+  let targetDepartment = "";
   let forceRefresh = false;
 
   if (typeof options === 'string') {
     targetCenter = options.trim();
   } else if (options && typeof options === 'object') {
     targetCenter = String(options.center || options.currentCenter || "").trim();
+    targetDepartment = normalizeDepartmentName(options.department || options.currentDepartment || "");
     forceRefresh = !!options.forceRefresh;
   }
 
-  // Fast path: if both center data & centers list are cached, return immediately (0 Turso reads)
-  if (!forceRefresh && targetCenter && inMemoryCache[targetCenter] && Date.now() < inMemoryCache[targetCenter].expiresAt) {
-    const cachedCenters = centersCache && Date.now() < centersCache.expiresAt ? centersCache.data : await getCentersDb();
-    if (cachedCenters.some(c => c.Name === targetCenter)) {
-      return {
-        ...inMemoryCache[targetCenter].data,
-        centers: cachedCenters,
-        currentCenter: targetCenter
-      };
+  // Fast path: if both (center, department) data & centers list are cached, return immediately
+  if (!forceRefresh && targetCenter && targetDepartment) {
+    const fastKey = makeCacheKey(targetCenter, targetDepartment);
+    if (inMemoryCache[fastKey] && Date.now() < inMemoryCache[fastKey].expiresAt) {
+      const cachedCenters = centersCache && Date.now() < centersCache.expiresAt ? centersCache.data : await getCentersDb();
+      const matchedCenter = cachedCenters.find(c => c.Name === targetCenter);
+      if (matchedCenter && matchedCenter.departments?.some(d => d.Name === targetDepartment)) {
+        return {
+          ...inMemoryCache[fastKey].data,
+          centers: cachedCenters,
+          currentCenter: targetCenter,
+          departments: matchedCenter.departments,
+          currentDepartment: targetDepartment
+        };
+      }
     }
   }
 
@@ -573,33 +846,45 @@ export async function getAllDataDb(options = {}) {
     targetCenter = centerNames.length > 0 ? centerNames[0] : await getDefaultCenterDb();
   }
 
-  // Check in-memory cache again after resolving default targetCenter
-  const cached = inMemoryCache[targetCenter];
+  const matchedCenterObj = centersList.find(c => c.Name === targetCenter);
+  const centerDepartments = (matchedCenterObj && Array.isArray(matchedCenterObj.departments) && matchedCenterObj.departments.length > 0)
+    ? matchedCenterObj.departments
+    : [{ ID: `default-${targetCenter}`, Name: DEFAULT_DEPARTMENT, CreatedAt: "", sessionsCount: 0 }];
+  const deptNames = centerDepartments.map(d => d.Name);
+
+  if (!targetDepartment || !deptNames.includes(targetDepartment)) {
+    targetDepartment = deptNames[0] || DEFAULT_DEPARTMENT;
+  }
+
+  const cacheKey = makeCacheKey(targetCenter, targetDepartment);
+  const cached = inMemoryCache[cacheKey];
   if (!forceRefresh && cached && Date.now() < cached.expiresAt) {
     return {
       ...cached.data,
       centers: centersList,
-      currentCenter: targetCenter
+      currentCenter: targetCenter,
+      departments: centerDepartments,
+      currentDepartment: targetDepartment
     };
   }
 
-  // Query isolated data for this center using direct indexed equality (SEARCH ... USING INDEX)
+  // Query shared center employees + department-isolated logs/plans/settings
   const [employeesResult, logsResult, settingsResult, planResult] = await Promise.all([
     db.execute({
       sql: "SELECT ID, Name, Job, Category FROM Training_Employees WHERE Center = ?;",
       args: [targetCenter]
     }),
     db.execute({
-      sql: "SELECT ID, Date, Month, Year, Category, Policies, TraineeName, Trainer, Timestamp FROM Training_TrainingLogs WHERE Center = ?;",
-      args: [targetCenter]
+      sql: "SELECT ID, Date, Month, Year, Category, Policies, TraineeName, Trainer, Timestamp FROM Training_TrainingLogs WHERE Center = ? AND Department = ?;",
+      args: [targetCenter, targetDepartment]
     }),
     db.execute({
-      sql: "SELECT Type, Value FROM Training_Settings WHERE Center = ?;",
-      args: [targetCenter]
+      sql: "SELECT Type, Value, Department FROM Training_Settings WHERE Center = ? AND (Department = ? OR Department = '' OR Department IS NULL);",
+      args: [targetCenter, targetDepartment]
     }),
     db.execute({
-      sql: "SELECT rowid, Month, Category, Policies, Year FROM Training_TrainingPlan WHERE Center = ?;",
-      args: [targetCenter]
+      sql: "SELECT rowid, Month, Category, Policies, Year FROM Training_TrainingPlan WHERE Center = ? AND Department = ?;",
+      args: [targetCenter, targetDepartment]
     })
   ]);
 
@@ -621,14 +906,36 @@ export async function getAllDataDb(options = {}) {
       Policies: String(r.Policies || ""),
       TraineeName: String(r.TraineeName || ""),
       Trainer: String(r.Trainer || ""),
-      Timestamp: String(r.Timestamp || "")
+      Timestamp: String(r.Timestamp || ""),
+      Department: targetDepartment
     };
   });
 
-  const settings = settingsResult.rows.map(r => ({
-    Type: String(r.Type || ""),
-    Value: String(r.Value || "")
-  }));
+  // Merge center-level settings (Department == '') and active-department settings (Department == targetDepartment)
+  const settings = [];
+  for (const r of settingsResult.rows) {
+    const type = String(r.Type || "").trim();
+    const val = String(r.Value || "");
+    const rowDept = String(r.Department || "").trim();
+    if (isDepartmentSettingType(type)) {
+      if (rowDept === targetDepartment) {
+        settings.push({ Type: type, Value: val });
+      }
+    } else {
+      if (rowDept === "" || rowDept === targetDepartment) {
+        settings.push({ Type: type, Value: val });
+      }
+    }
+  }
+
+  // Ensure Visit_Days reflects Training_Centers.TrainingDays if present
+  if (matchedCenterObj && Array.isArray(matchedCenterObj.trainingDays)) {
+    const serializedCenterDays = matchedCenterObj.trainingDays.join(",");
+    const hasVisitDaysSetting = settings.some(s => s.Type === 'Visit_Days');
+    if (!hasVisitDaysSetting && serializedCenterDays) {
+      settings.push({ Type: 'Visit_Days', Value: serializedCenterDays });
+    }
+  }
 
   const plan = planResult.rows.map(r => ({
     Month: String(r.Month || ""),
@@ -646,10 +953,12 @@ export async function getAllDataDb(options = {}) {
     plan,
     categories: uniqueCategories,
     centers: centersList,
-    currentCenter: targetCenter
+    currentCenter: targetCenter,
+    departments: centerDepartments,
+    currentDepartment: targetDepartment
   };
 
-  inMemoryCache[targetCenter] = {
+  inMemoryCache[cacheKey] = {
     data: fullData,
     expiresAt: Date.now() + CACHE_TTL_MS
   };
@@ -658,11 +967,13 @@ export async function getAllDataDb(options = {}) {
 }
 
 /**
- * Saves a training session for a specific center
+ * Saves a training session for a specific center & department
  */
-export async function saveTrainingSessionDb(data, centerArg = "") {
+export async function saveTrainingSessionDb(data, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const center = String(data?.center || centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(data?.department || deptArg) || await getDefaultDepartmentForCenterDb(center);
+  const cacheKey = makeCacheKey(center, department);
   const timestamp = new Date().toISOString().replace('T', ' ').substr(0, 19);
   const { month, year } = resolveYearAndMonth(data.date, data.month, data.year, true);
   
@@ -680,13 +991,14 @@ export async function saveTrainingSessionDb(data, centerArg = "") {
       TraineeName: t.trim(),
       Trainer: data.trainer.trim(),
       Timestamp: timestamp,
-      Center: center
+      Center: center,
+      Department: department
     };
     newLogs.push(newLog);
     batchStatements.push({
       sql: `INSERT INTO Training_TrainingLogs 
-        (ID, Date, Month, Year, Category, Policies, TraineeName, Trainer, Timestamp, Center) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (ID, Date, Month, Year, Category, Policies, TraineeName, Trainer, Timestamp, Center, Department) 
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: sanitizeSqlArgs([
         uuid,
         data.date,
@@ -697,7 +1009,8 @@ export async function saveTrainingSessionDb(data, centerArg = "") {
         t.trim(),
         data.trainer.trim(),
         timestamp,
-        center
+        center,
+        department
       ])
     });
   }
@@ -710,18 +1023,18 @@ export async function saveTrainingSessionDb(data, centerArg = "") {
     }
   }
 
-  // Ensure trainer is added to settings for this center (uses idx_settings_center_type)
+  // Ensure trainer is added to settings for this center & department
   const cleanTrainer = data.trainer ? data.trainer.trim() : "";
   if (cleanTrainer) {
     try {
       const existing = await db.execute({
-        sql: "SELECT Value FROM Training_Settings WHERE Center = ? AND Type = 'Trainer' AND Value = ? LIMIT 1;",
-        args: [center, cleanTrainer]
+        sql: "SELECT Value FROM Training_Settings WHERE Center = ? AND Department = ? AND Type = 'Trainer' AND Value = ? LIMIT 1;",
+        args: [center, department, cleanTrainer]
       });
       if (existing.rows.length === 0) {
         await db.execute({
-          sql: "INSERT INTO Training_Settings (Type, Value, Center) VALUES ('Trainer', ?, ?);",
-          args: [cleanTrainer, center]
+          sql: "INSERT INTO Training_Settings (Type, Value, Center, Department) VALUES ('Trainer', ?, ?, ?);",
+          args: [cleanTrainer, center, department]
         });
       }
     } catch (e) {}
@@ -730,26 +1043,28 @@ export async function saveTrainingSessionDb(data, centerArg = "") {
   invalidateCentersCache();
 
   // Update in-memory cache optimistically
-  if (inMemoryCache[center]?.data) {
-    inMemoryCache[center].data.logs.push(...newLogs);
-    if (cleanTrainer && !inMemoryCache[center].data.settings.some(s => s.Type === 'Trainer' && String(s.Value).trim() === cleanTrainer)) {
-      inMemoryCache[center].data.settings.push({ Type: 'Trainer', Value: cleanTrainer });
+  if (inMemoryCache[cacheKey]?.data) {
+    inMemoryCache[cacheKey].data.logs.push(...newLogs);
+    if (cleanTrainer && !inMemoryCache[cacheKey].data.settings.some(s => s.Type === 'Trainer' && String(s.Value).trim() === cleanTrainer)) {
+      inMemoryCache[cacheKey].data.settings.push({ Type: 'Trainer', Value: cleanTrainer });
     }
-    inMemoryCache[center].data.categories = computeUniqueCategories(inMemoryCache[center].data.settings, inMemoryCache[center].data.employees);
-    inMemoryCache[center].expiresAt = Date.now() + CACHE_TTL_MS;
-    return inMemoryCache[center].data;
+    inMemoryCache[cacheKey].data.categories = computeUniqueCategories(inMemoryCache[cacheKey].data.settings, inMemoryCache[cacheKey].data.employees);
+    inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
+    return inMemoryCache[cacheKey].data;
   }
 
-  return getAllDataDb({ center, forceRefresh: true });
+  return getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
- * Adds new trainees to an existing training session
+ * Adds new trainees to an existing training session within a center & department
  */
-export async function addTraineesToSessionDb(payload = {}, centerArg = "") {
+export async function addTraineesToSessionDb(payload = {}, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const { date, month: payloadMonth, year: payloadYear, category, policies, trainer, trainees = [], newEmployees = [] } = payload;
   const center = String(payload.center || centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(payload.department || deptArg) || await getDefaultDepartmentForCenterDb(center);
+  const cacheKey = makeCacheKey(center, department);
 
   if (!trainees || trainees.length === 0) {
     throw new Error("يرجى اختيار أو إدخال متدرب واحد على الأقل لإضافته إلى الجلسة");
@@ -762,7 +1077,7 @@ export async function addTraineesToSessionDb(payload = {}, centerArg = "") {
   const cleanTrainer = trainer ? String(trainer).trim() : "";
   const timestamp = new Date().toISOString().replace('T', ' ').substr(0, 19);
 
-  // 1. If any new employees were created on the fly, save them to Training_Employees with Center
+  // 1. If any new employees were created on the fly, save them to shared Training_Employees with Center
   const addedEmployees = [];
   if (Array.isArray(newEmployees) && newEmployees.length > 0) {
     const empBatch = [];
@@ -785,14 +1100,14 @@ export async function addTraineesToSessionDb(payload = {}, centerArg = "") {
     }
   }
 
-  // 2. Fetch existing trainee names in session for this center (uses idx_logs_center_date)
+  // 2. Fetch existing trainee names in session for this center & department
   const existingNamesInSession = new Set();
   let matchedSessionMonth = null;
   let matchedSessionYear = null;
   let matchedExactDate = rawDate || cleanDate;
 
-  if (inMemoryCache[center]?.data) {
-    inMemoryCache[center].data.logs.forEach(l => {
+  if (inMemoryCache[cacheKey]?.data) {
+    inMemoryCache[cacheKey].data.logs.forEach(l => {
       const lDate = String(l.Date || "").split('T')[0].trim();
       if (lDate === cleanDate && 
           String(l.Category || "").trim() === cleanCat && 
@@ -807,8 +1122,8 @@ export async function addTraineesToSessionDb(payload = {}, centerArg = "") {
   } else if (cleanDate && cleanCat) {
     const sessionCheck = await db.execute({
       sql: `SELECT Date, Month, Year, TraineeName, Policies, Trainer FROM Training_TrainingLogs 
-            WHERE Center = ? AND Date = ? AND Category = ? LIMIT 250`,
-      args: [center, rawDate || cleanDate, cleanCat]
+            WHERE Center = ? AND Department = ? AND Date = ? AND Category = ? LIMIT 250`,
+      args: [center, department, rawDate || cleanDate, cleanCat]
     });
     for (const r of sessionCheck.rows) {
       if (String(r.Policies || "").trim() === cleanPol &&
@@ -850,13 +1165,14 @@ export async function addTraineesToSessionDb(payload = {}, centerArg = "") {
       TraineeName: cleanTrainee,
       Trainer: cleanTrainer,
       Timestamp: timestamp,
-      Center: center
+      Center: center,
+      Department: department
     };
     newLogs.push(newLog);
     batchStatements.push({
       sql: `INSERT INTO Training_TrainingLogs 
-        (ID, Date, Month, Year, Category, Policies, TraineeName, Trainer, Timestamp, Center) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (ID, Date, Month, Year, Category, Policies, TraineeName, Trainer, Timestamp, Center, Department) 
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: sanitizeSqlArgs([
         uuid,
         matchedExactDate,
@@ -867,7 +1183,8 @@ export async function addTraineesToSessionDb(payload = {}, centerArg = "") {
         cleanTrainee,
         cleanTrainer,
         timestamp,
-        center
+        center,
+        department
       ])
     });
   }
@@ -881,27 +1198,38 @@ export async function addTraineesToSessionDb(payload = {}, centerArg = "") {
   }
 
   invalidateCentersCache();
-
-  if (inMemoryCache[center]?.data) {
-    inMemoryCache[center].data.logs.push(...newLogs);
-    if (addedEmployees.length > 0) {
-      inMemoryCache[center].data.employees.push(...addedEmployees);
+  // If new shared employees were added, invalidate other departments' caches for this center
+  if (addedEmployees.length > 0) {
+    const prefix = `${center}::`;
+    for (const k of Object.keys(inMemoryCache)) {
+      if (k.startsWith(prefix) && k !== cacheKey) {
+        delete inMemoryCache[k];
+      }
     }
-    inMemoryCache[center].data.categories = computeUniqueCategories(inMemoryCache[center].data.settings, inMemoryCache[center].data.employees);
-    inMemoryCache[center].expiresAt = Date.now() + CACHE_TTL_MS;
-    return inMemoryCache[center].data;
   }
 
-  return getAllDataDb({ center, forceRefresh: true });
+  if (inMemoryCache[cacheKey]?.data) {
+    inMemoryCache[cacheKey].data.logs.push(...newLogs);
+    if (addedEmployees.length > 0) {
+      inMemoryCache[cacheKey].data.employees.push(...addedEmployees);
+    }
+    inMemoryCache[cacheKey].data.categories = computeUniqueCategories(inMemoryCache[cacheKey].data.settings, inMemoryCache[cacheKey].data.employees);
+    inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
+    return inMemoryCache[cacheKey].data;
+  }
+
+  return getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
  * Updates the trainer for an entire training session
  */
-export async function updateSessionTrainerDb(payload = {}, centerArg = "") {
+export async function updateSessionTrainerDb(payload = {}, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const { date, category, policies, oldTrainer, newTrainer, logIds } = payload;
   const center = String(payload.center || centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(payload.department || deptArg) || await getDefaultDepartmentForCenterDb(center);
+  const cacheKey = makeCacheKey(center, department);
 
   if (!newTrainer || !String(newTrainer).trim()) {
     throw new Error("يرجى إدخال أو اختيار اسم المدرب الجديد");
@@ -912,28 +1240,29 @@ export async function updateSessionTrainerDb(payload = {}, centerArg = "") {
   const cleanCat = category ? String(category).trim() : "";
   const cleanPol = policies ? String(policies).trim() : "";
 
-  // 1. Update by specific Log IDs if provided (uses PRIMARY KEY)
+  // 1. Update by specific Log IDs if provided
   if (Array.isArray(logIds) && logIds.length > 0) {
     const validIds = logIds.filter(Boolean);
     for (let i = 0; i < validIds.length; i += 50) {
       const chunk = validIds.slice(i, i + 50);
       const placeholders = chunk.map(() => '?').join(',');
       await db.execute({
-        sql: `UPDATE Training_TrainingLogs SET Trainer = ? WHERE ID IN (${placeholders}) AND Center = ?`,
-        args: [cleanNewTrainer, ...chunk, center]
+        sql: `UPDATE Training_TrainingLogs SET Trainer = ? WHERE ID IN (${placeholders}) AND Center = ? AND Department = ?`,
+        args: [cleanNewTrainer, ...chunk, center, department]
       });
     }
   }
 
-  // 2. Also update by session composite match (uses idx_logs_center_cat)
+  // 2. Also update by session composite match
   if (cleanDate && cleanCat && cleanPol) {
     let sql = `UPDATE Training_TrainingLogs 
                SET Trainer = ? 
                WHERE Center = ? 
+                 AND Department = ?
                  AND Category = ? 
                  AND Policies = ?
                  AND (Date = ? OR Date LIKE ?)`;
-    const args = [cleanNewTrainer, center, cleanCat, cleanPol, cleanDate, `${cleanDate}%`];
+    const args = [cleanNewTrainer, center, department, cleanCat, cleanPol, cleanDate, `${cleanDate}%`];
     if (cleanOldTrainer) {
       sql += ` AND Trainer = ?`;
       args.push(cleanOldTrainer);
@@ -941,25 +1270,25 @@ export async function updateSessionTrainerDb(payload = {}, centerArg = "") {
     await db.execute({ sql, args });
   }
 
-  // 3. Ensure the new trainer exists in Training_Settings for this center (uses idx_settings_center_type)
+  // 3. Ensure the new trainer exists in Training_Settings for this center & department
   try {
     const existing = await db.execute({
-      sql: "SELECT Value FROM Training_Settings WHERE Center = ? AND Type = 'Trainer' AND Value = ? LIMIT 1",
-      args: [center, cleanNewTrainer]
+      sql: "SELECT Value FROM Training_Settings WHERE Center = ? AND Department = ? AND Type = 'Trainer' AND Value = ? LIMIT 1",
+      args: [center, department, cleanNewTrainer]
     });
     if (existing.rows.length === 0) {
       await db.execute({
-        sql: "INSERT INTO Training_Settings (Type, Value, Center) VALUES ('Trainer', ?, ?)",
-        args: [cleanNewTrainer, center]
+        sql: "INSERT INTO Training_Settings (Type, Value, Center, Department) VALUES ('Trainer', ?, ?, ?)",
+        args: [cleanNewTrainer, center, department]
       });
     }
   } catch (err) {}
 
   invalidateCentersCache();
 
-  if (inMemoryCache[center]?.data) {
+  if (inMemoryCache[cacheKey]?.data) {
     const validIdsSet = new Set(Array.isArray(logIds) ? logIds.filter(Boolean).map(String) : []);
-    inMemoryCache[center].data.logs.forEach(l => {
+    inMemoryCache[cacheKey].data.logs.forEach(l => {
       const matchesId = validIdsSet.size > 0 && validIdsSet.has(String(l.ID));
       const lDate = String(l.Date || "").split('T')[0].trim();
       const matchesComp = cleanDate && cleanCat && cleanPol && 
@@ -971,23 +1300,25 @@ export async function updateSessionTrainerDb(payload = {}, centerArg = "") {
         l.Trainer = cleanNewTrainer;
       }
     });
-    if (!inMemoryCache[center].data.settings.some(s => s.Type === 'Trainer' && String(s.Value).trim() === cleanNewTrainer)) {
-      inMemoryCache[center].data.settings.push({ Type: 'Trainer', Value: cleanNewTrainer });
+    if (!inMemoryCache[cacheKey].data.settings.some(s => s.Type === 'Trainer' && String(s.Value).trim() === cleanNewTrainer)) {
+      inMemoryCache[cacheKey].data.settings.push({ Type: 'Trainer', Value: cleanNewTrainer });
     }
-    inMemoryCache[center].expiresAt = Date.now() + CACHE_TTL_MS;
-    return inMemoryCache[center].data;
+    inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
+    return inMemoryCache[cacheKey].data;
   }
 
-  return getAllDataDb({ center, forceRefresh: true });
+  return getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
  * Updates policies for an entire training session
  */
-export async function updateSessionPoliciesDb(payload = {}, centerArg = "") {
+export async function updateSessionPoliciesDb(payload = {}, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const { date, category, oldPolicies, newPolicies, trainer, logIds } = payload;
   const center = String(payload.center || centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(payload.department || deptArg) || await getDefaultDepartmentForCenterDb(center);
+  const cacheKey = makeCacheKey(center, department);
 
   let cleanNewPolicies = "";
   if (Array.isArray(newPolicies)) {
@@ -1005,28 +1336,29 @@ export async function updateSessionPoliciesDb(payload = {}, centerArg = "") {
   const cleanCat = category ? String(category).trim() : "";
   const cleanTrainer = trainer ? String(trainer).trim() : "";
 
-  // 1. Update by specific Log IDs if provided (uses PRIMARY KEY)
+  // 1. Update by specific Log IDs if provided
   if (Array.isArray(logIds) && logIds.length > 0) {
     const validIds = logIds.filter(Boolean);
     for (let i = 0; i < validIds.length; i += 50) {
       const chunk = validIds.slice(i, i + 50);
       const placeholders = chunk.map(() => '?').join(',');
       await db.execute({
-        sql: `UPDATE Training_TrainingLogs SET Policies = ? WHERE ID IN (${placeholders}) AND Center = ?`,
-        args: [cleanNewPolicies, ...chunk, center]
+        sql: `UPDATE Training_TrainingLogs SET Policies = ? WHERE ID IN (${placeholders}) AND Center = ? AND Department = ?`,
+        args: [cleanNewPolicies, ...chunk, center, department]
       });
     }
   }
 
-  // 2. Also update by session composite match (uses idx_logs_center_cat)
+  // 2. Also update by session composite match
   if (cleanDate && cleanCat && cleanOldPolicies) {
     let sql = `UPDATE Training_TrainingLogs 
                SET Policies = ? 
                WHERE Center = ? 
+                 AND Department = ?
                  AND Category = ? 
                  AND Policies = ?
                  AND (Date = ? OR Date LIKE ?)`;
-    const args = [cleanNewPolicies, center, cleanCat, cleanOldPolicies, cleanDate, `${cleanDate}%`];
+    const args = [cleanNewPolicies, center, department, cleanCat, cleanOldPolicies, cleanDate, `${cleanDate}%`];
     if (cleanTrainer) {
       sql += ` AND Trainer = ?`;
       args.push(cleanTrainer);
@@ -1034,7 +1366,7 @@ export async function updateSessionPoliciesDb(payload = {}, centerArg = "") {
     await db.execute({ sql, args });
   }
 
-  // 3. Ensure any new policy names exist in Training_Settings for this center (uses idx_settings_center_type)
+  // 3. Ensure any new policy names exist in Training_Settings for this center & department
   try {
     const parts = cleanNewPolicies.split(/[,،\n]+/).map(p => p.trim()).filter(Boolean);
     for (const pol of parts) {
@@ -1042,13 +1374,13 @@ export async function updateSessionPoliciesDb(payload = {}, centerArg = "") {
       const targetToAdd = baseName || pol;
       if (targetToAdd) {
         const existing = await db.execute({
-          sql: "SELECT Value FROM Training_Settings WHERE Center = ? AND Type = 'Policy' AND Value = ? LIMIT 1",
-          args: [center, targetToAdd]
+          sql: "SELECT Value FROM Training_Settings WHERE Center = ? AND Department = ? AND Type = 'Policy' AND Value = ? LIMIT 1",
+          args: [center, department, targetToAdd]
         });
         if (existing.rows.length === 0) {
           await db.execute({
-            sql: "INSERT INTO Training_Settings (Type, Value, Center) VALUES ('Policy', ?, ?)",
-            args: [targetToAdd, center]
+            sql: "INSERT INTO Training_Settings (Type, Value, Center, Department) VALUES ('Policy', ?, ?, ?)",
+            args: [targetToAdd, center, department]
           });
         }
       }
@@ -1057,9 +1389,9 @@ export async function updateSessionPoliciesDb(payload = {}, centerArg = "") {
 
   invalidateCentersCache();
 
-  if (inMemoryCache[center]?.data) {
+  if (inMemoryCache[cacheKey]?.data) {
     const validIdsSet = new Set(Array.isArray(logIds) ? logIds.filter(Boolean).map(String) : []);
-    inMemoryCache[center].data.logs.forEach(l => {
+    inMemoryCache[cacheKey].data.logs.forEach(l => {
       const matchesId = validIdsSet.size > 0 && validIdsSet.has(String(l.ID));
       const lDate = String(l.Date || "").split('T')[0].trim();
       const matchesComp = cleanDate && cleanCat && cleanOldPolicies && 
@@ -1071,20 +1403,22 @@ export async function updateSessionPoliciesDb(payload = {}, centerArg = "") {
         l.Policies = cleanNewPolicies;
       }
     });
-    inMemoryCache[center].expiresAt = Date.now() + CACHE_TTL_MS;
-    return inMemoryCache[center].data;
+    inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
+    return inMemoryCache[cacheKey].data;
   }
 
-  return getAllDataDb({ center, forceRefresh: true });
+  return getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
- * Updates the date (and corresponding month & year) for an entire saved training session within a center
+ * Updates the date (and corresponding month & year) for an entire saved training session within a center & department
  */
-export async function updateSessionDateDb(payload = {}, centerArg = "") {
+export async function updateSessionDateDb(payload = {}, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const { oldDate, newDate, category, policies, trainer, logIds } = payload;
   const center = String(payload.center || centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(payload.department || deptArg) || await getDefaultDepartmentForCenterDb(center);
+  const cacheKey = makeCacheKey(center, department);
 
   const parsedNew = parseYmdSafe(newDate);
   if (!parsedNew) {
@@ -1100,28 +1434,29 @@ export async function updateSessionDateDb(payload = {}, centerArg = "") {
   const cleanPol = policies ? String(policies).trim() : "";
   const cleanTrainer = trainer ? String(trainer).trim() : "";
 
-  // 1. Update by specific Log IDs if provided (uses PRIMARY KEY)
+  // 1. Update by specific Log IDs if provided
   if (Array.isArray(logIds) && logIds.length > 0) {
     const validIds = logIds.filter(Boolean);
     for (let i = 0; i < validIds.length; i += 50) {
       const chunk = validIds.slice(i, i + 50);
       const placeholders = chunk.map(() => '?').join(',');
       await db.execute({
-        sql: `UPDATE Training_TrainingLogs SET Date = ?, Month = ?, Year = ? WHERE ID IN (${placeholders}) AND Center = ?`,
-        args: [cleanNewDate, newMonth, newYear, ...chunk, center]
+        sql: `UPDATE Training_TrainingLogs SET Date = ?, Month = ?, Year = ? WHERE ID IN (${placeholders}) AND Center = ? AND Department = ?`,
+        args: [cleanNewDate, newMonth, newYear, ...chunk, center, department]
       });
     }
   }
 
-  // 2. Also update by composite session match (uses idx_logs_center_cat)
+  // 2. Also update by composite session match
   if (cleanOldDate && cleanCat && cleanPol) {
     let sql = `UPDATE Training_TrainingLogs
                SET Date = ?, Month = ?, Year = ?
                WHERE Center = ?
+                 AND Department = ?
                  AND Category = ?
                  AND Policies = ?
                  AND (Date = ? OR Date LIKE ?)`;
-    const args = [cleanNewDate, newMonth, newYear, center, cleanCat, cleanPol, cleanOldDate, `${cleanOldDate}%`];
+    const args = [cleanNewDate, newMonth, newYear, center, department, cleanCat, cleanPol, cleanOldDate, `${cleanOldDate}%`];
     if (cleanTrainer) {
       sql += ` AND Trainer = ?`;
       args.push(cleanTrainer);
@@ -1131,9 +1466,9 @@ export async function updateSessionDateDb(payload = {}, centerArg = "") {
 
   invalidateCentersCache();
 
-  if (inMemoryCache[center]?.data) {
+  if (inMemoryCache[cacheKey]?.data) {
     const validIdsSet = new Set(Array.isArray(logIds) ? logIds.filter(Boolean).map(String) : []);
-    inMemoryCache[center].data.logs.forEach(l => {
+    inMemoryCache[cacheKey].data.logs.forEach(l => {
       const matchesId = validIdsSet.size > 0 && validIdsSet.has(String(l.ID));
       const lDate = String(l.Date || "").split('T')[0].trim();
       const matchesComp = cleanOldDate && cleanCat && cleanPol &&
@@ -1147,34 +1482,36 @@ export async function updateSessionDateDb(payload = {}, centerArg = "") {
         l.Year = newYear;
       }
     });
-    inMemoryCache[center].expiresAt = Date.now() + CACHE_TTL_MS;
-    return inMemoryCache[center].data;
+    inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
+    return inMemoryCache[cacheKey].data;
   }
 
-  return getAllDataDb({ center, forceRefresh: true });
+  return getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
- * Deletes an entire training session or a single trainee record within a center
+ * Deletes an entire training session or a single trainee record within a center & department
  */
-export async function deleteTrainingSessionDb(payload = {}, centerArg = "") {
+export async function deleteTrainingSessionDb(payload = {}, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const { date, category, policies, trainer, logIds, singleLogId } = payload;
   const center = String(payload.center || centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(payload.department || deptArg) || await getDefaultDepartmentForCenterDb(center);
+  const cacheKey = makeCacheKey(center, department);
 
-  // Case 1: Delete only a single trainee record by ID (uses PRIMARY KEY)
+  // Case 1: Delete only a single trainee record by ID
   if (singleLogId) {
     await db.execute({
-      sql: `DELETE FROM Training_TrainingLogs WHERE ID = ? AND Center = ?`,
-      args: [String(singleLogId), center]
+      sql: `DELETE FROM Training_TrainingLogs WHERE ID = ? AND Center = ? AND Department = ?`,
+      args: [String(singleLogId), center, department]
     });
     invalidateCentersCache();
-    if (inMemoryCache[center]?.data) {
-      inMemoryCache[center].data.logs = inMemoryCache[center].data.logs.filter(l => String(l.ID) !== String(singleLogId));
-      inMemoryCache[center].expiresAt = Date.now() + CACHE_TTL_MS;
-      return inMemoryCache[center].data;
+    if (inMemoryCache[cacheKey]?.data) {
+      inMemoryCache[cacheKey].data.logs = inMemoryCache[cacheKey].data.logs.filter(l => String(l.ID) !== String(singleLogId));
+      inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
+      return inMemoryCache[cacheKey].data;
     }
-    return getAllDataDb({ center, forceRefresh: true });
+    return getAllDataDb({ center, department, forceRefresh: true });
   }
 
   // Case 2: Delete entire session by specific Log IDs if provided
@@ -1184,13 +1521,13 @@ export async function deleteTrainingSessionDb(payload = {}, centerArg = "") {
       const chunk = validIds.slice(i, i + 50);
       const placeholders = chunk.map(() => '?').join(',');
       await db.execute({
-        sql: `DELETE FROM Training_TrainingLogs WHERE ID IN (${placeholders}) AND Center = ?`,
-        args: [...chunk, center]
+        sql: `DELETE FROM Training_TrainingLogs WHERE ID IN (${placeholders}) AND Center = ? AND Department = ?`,
+        args: [...chunk, center, department]
       });
     }
   }
 
-  // Also delete by session composite match (uses idx_logs_center_cat)
+  // Also delete by session composite match
   const cleanTrainer = trainer ? String(trainer).trim() : "";
   const cleanDate = date ? String(date).split('T')[0].trim() : "";
   const cleanCat = category ? String(category).trim() : "";
@@ -1199,10 +1536,11 @@ export async function deleteTrainingSessionDb(payload = {}, centerArg = "") {
   if (cleanDate && cleanCat && cleanPol) {
     let sql = `DELETE FROM Training_TrainingLogs 
                WHERE Center = ? 
+                 AND Department = ?
                  AND Category = ? 
                  AND Policies = ?
                  AND (Date = ? OR Date LIKE ?)`;
-    const args = [center, cleanCat, cleanPol, cleanDate, `${cleanDate}%`];
+    const args = [center, department, cleanCat, cleanPol, cleanDate, `${cleanDate}%`];
     if (cleanTrainer) {
       sql += ` AND Trainer = ?`;
       args.push(cleanTrainer);
@@ -1212,9 +1550,9 @@ export async function deleteTrainingSessionDb(payload = {}, centerArg = "") {
 
   invalidateCentersCache();
 
-  if (inMemoryCache[center]?.data) {
+  if (inMemoryCache[cacheKey]?.data) {
     const validIdsSet = new Set(Array.isArray(logIds) ? logIds.filter(Boolean).map(String) : []);
-    inMemoryCache[center].data.logs = inMemoryCache[center].data.logs.filter(l => {
+    inMemoryCache[cacheKey].data.logs = inMemoryCache[cacheKey].data.logs.filter(l => {
       if (validIdsSet.size > 0 && validIdsSet.has(String(l.ID))) {
         return false;
       }
@@ -1226,19 +1564,21 @@ export async function deleteTrainingSessionDb(payload = {}, centerArg = "") {
         (!cleanTrainer || String(l.Trainer || "").trim() === cleanTrainer);
       return !matchesComp;
     });
-    inMemoryCache[center].expiresAt = Date.now() + CACHE_TTL_MS;
-    return inMemoryCache[center].data;
+    inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
+    return inMemoryCache[cacheKey].data;
   }
 
-  return getAllDataDb({ center, forceRefresh: true });
+  return getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
- * Saves training plan data - strictly isolated by Center, Year, Month, and Category
+ * Saves training plan data - strictly isolated by Center, Department, Year, Month, and Category
  */
-export async function savePlanDb(planData, centerArg = "") {
+export async function savePlanDb(planData, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const center = String(planData?.center || centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(planData?.department || deptArg) || await getDefaultDepartmentForCenterDb(center);
+  const cacheKey = makeCacheKey(center, department);
   const targetYear = planData.year ? String(planData.year).trim() : String(new Date().getFullYear());
   const targetMonth = String(planData.month).trim();
   const targetCategory = String(planData.category).trim();
@@ -1251,10 +1591,11 @@ export async function savePlanDb(planData, centerArg = "") {
   const checkResult = await db.execute({
     sql: `SELECT rowid, Month, Category, Year FROM Training_TrainingPlan 
           WHERE Center = ? 
+            AND Department = ?
             AND ${yearCondition}
             AND Category = ? 
             AND (Month = ? OR CAST(Month AS INT) = CAST(? AS INT))`,
-    args: [center, targetYear, targetCategory, targetMonth, targetMonth]
+    args: [center, department, targetYear, targetCategory, targetMonth, targetMonth]
   });
 
   let matchingRow = null;
@@ -1265,8 +1606,8 @@ export async function savePlanDb(planData, centerArg = "") {
   if (matchingRow) {
     const rowId = matchingRow.rowid ?? matchingRow[0];
     await db.execute({
-      sql: "UPDATE Training_TrainingPlan SET Policies = ?, Month = ?, Category = ?, Year = ?, Center = ? WHERE rowid = ?",
-      args: [policiesStr, targetMonth, targetCategory, targetYear, center, rowId]
+      sql: "UPDATE Training_TrainingPlan SET Policies = ?, Month = ?, Category = ?, Year = ?, Center = ?, Department = ? WHERE rowid = ?",
+      args: [policiesStr, targetMonth, targetCategory, targetYear, center, department, rowId]
     });
     if (checkResult.rows.length > 1) {
       const dupIds = checkResult.rows
@@ -1282,13 +1623,13 @@ export async function savePlanDb(planData, centerArg = "") {
     }
   } else {
     await db.execute({
-      sql: "INSERT INTO Training_TrainingPlan (Month, Category, Policies, Year, Center) VALUES (?, ?, ?, ?, ?)",
-      args: [targetMonth, targetCategory, policiesStr, targetYear, center]
+      sql: "INSERT INTO Training_TrainingPlan (Month, Category, Policies, Year, Center, Department) VALUES (?, ?, ?, ?, ?, ?)",
+      args: [targetMonth, targetCategory, policiesStr, targetYear, center, department]
     });
   }
 
-  if (inMemoryCache[center]?.data) {
-    const existingIndex = inMemoryCache[center].data.plan.findIndex(p => {
+  if (inMemoryCache[cacheKey]?.data) {
+    const existingIndex = inMemoryCache[cacheKey].data.plan.findIndex(p => {
       const mMatches = parseInt(String(p.Month), 10) === parseInt(targetMonth, 10) || String(p.Month).trim() === targetMonth;
       const cMatches = String(p.Category).trim() === targetCategory;
       const yMatches = String(p.Year || "").trim() === targetYear || (isCurrentYear && (!p.Year || String(p.Year).trim() === ''));
@@ -1303,29 +1644,31 @@ export async function savePlanDb(planData, centerArg = "") {
     };
 
     if (existingIndex !== -1) {
-      inMemoryCache[center].data.plan[existingIndex] = updatedPlanItem;
+      inMemoryCache[cacheKey].data.plan[existingIndex] = updatedPlanItem;
     } else {
-      inMemoryCache[center].data.plan.push(updatedPlanItem);
+      inMemoryCache[cacheKey].data.plan.push(updatedPlanItem);
     }
-    inMemoryCache[center].expiresAt = Date.now() + CACHE_TTL_MS;
-    return inMemoryCache[center].data;
+    inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
+    return inMemoryCache[cacheKey].data;
   }
 
-  return getAllDataDb({ center, forceRefresh: true });
+  return getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
  * Saves training plan items in bulk
  */
-export async function savePlanBatchDb(items, centerArg = "") {
-  if (!items || !Array.isArray(items)) return getAllDataDb();
+export async function savePlanBatchDb(items, centerArg = "", deptArg = "") {
+  if (!items || !Array.isArray(items)) return getAllDataDb({ center: centerArg, department: deptArg });
   const center = String(items[0]?.center || centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(items[0]?.department || deptArg) || await getDefaultDepartmentForCenterDb(center);
+  const cacheKey = makeCacheKey(center, department);
   for (const item of items) {
     if (item && item.month && item.category) {
-      await savePlanDb({ ...item, center });
+      await savePlanDb({ ...item, center, department }, center, department);
     }
   }
-  return inMemoryCache[center]?.data || getAllDataDb({ center, forceRefresh: true });
+  return inMemoryCache[cacheKey]?.data || getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
@@ -1467,12 +1810,13 @@ export async function fetchPlanFromGoogleSheetDb(options = {}, centerArg = "") {
 }
 
 /**
- * Saves imported plan items into database for a specific center
+ * Saves imported plan items into database for a specific center & department
  */
-export async function saveImportedPlanDb(payload = {}, centerArg = "") {
+export async function saveImportedPlanDb(payload = {}, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const { items = [], mode = 'replace_year', targetYear } = payload;
   const center = String(payload.center || centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(payload.department || deptArg) || await getDefaultDepartmentForCenterDb(center);
   const yr = String(targetYear || new Date().getFullYear()).trim();
 
   if (!items || items.length === 0) {
@@ -1481,8 +1825,8 @@ export async function saveImportedPlanDb(payload = {}, centerArg = "") {
 
   if (mode === 'replace_year') {
     await db.execute({
-      sql: "DELETE FROM Training_TrainingPlan WHERE Center = ? AND Year = ?;",
-      args: [center, yr]
+      sql: "DELETE FROM Training_TrainingPlan WHERE Center = ? AND Department = ? AND Year = ?;",
+      args: [center, department, yr]
     });
   }
 
@@ -1501,26 +1845,27 @@ export async function saveImportedPlanDb(payload = {}, centerArg = "") {
       const existing = await db.execute({
         sql: `SELECT rowid FROM Training_TrainingPlan 
               WHERE Center = ?
+                AND Department = ?
                 AND Year = ?
                 AND Category = ?
                 AND (Month = ? OR CAST(Month AS INT) = CAST(? AS INT))
               LIMIT 1;`,
-        args: [center, itemYear, cat, m, m]
+        args: [center, department, itemYear, cat, m, m]
       });
 
       if (existing.rows.length > 0) {
         const rowId = existing.rows[0].rowid ?? existing.rows[0][0];
         planBatch.push({
-          sql: `UPDATE Training_TrainingPlan SET Policies = ?, Center = ? WHERE rowid = ?;`,
-          args: [pol, center, rowId]
+          sql: `UPDATE Training_TrainingPlan SET Policies = ?, Center = ?, Department = ? WHERE rowid = ?;`,
+          args: [pol, center, department, rowId]
         });
         continue;
       }
     }
 
     planBatch.push({
-      sql: `INSERT INTO Training_TrainingPlan (Month, Category, Policies, Year, Center) VALUES (?, ?, ?, ?, ?);`,
-      args: [m, cat, pol, itemYear, center]
+      sql: `INSERT INTO Training_TrainingPlan (Month, Category, Policies, Year, Center, Department) VALUES (?, ?, ?, ?, ?, ?);`,
+      args: [m, cat, pol, itemYear, center, department]
     });
   }
 
@@ -1528,18 +1873,19 @@ export async function saveImportedPlanDb(payload = {}, centerArg = "") {
     await db.batch(planBatch, "write");
   }
 
-  invalidateCache(center);
-  return getAllDataDb({ center, forceRefresh: true });
+  invalidateCache(center, department);
+  return getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
- * Updates employees in bulk strictly scoped by Center
+ * Updates shared employees in bulk strictly scoped by Center (shared across all departments of the center)
  */
-export async function updateEmployeesBulkDb(updatedEmployees, centerArg = "") {
+export async function updateEmployeesBulkDb(updatedEmployees, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const center = String(centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(deptArg) || await getDefaultDepartmentForCenterDb(center);
 
-  // 1. Fetch current employees in database for this center (uses idx_emp_center)
+  // 1. Fetch current employees in database for this center
   const existingResult = await db.execute({
     sql: "SELECT ID, Name FROM Training_Employees WHERE Center = ?;",
     args: [center]
@@ -1557,15 +1903,13 @@ export async function updateEmployeesBulkDb(updatedEmployees, centerArg = "") {
   const updatedNames = new Set(validUpdated.map(e => String(e.Name).trim()));
   const updatedIds = new Set(validUpdated.filter(e => e.ID).map(e => String(e.ID).trim()));
 
-  // 2. Check for renamed employees (uses idx_logs_center_trainee)
-  const renamedPairs = [];
+  // 2. Rename trainee logs across ALL departments of this center
   const logMutationBatch = [];
   for (const emp of validUpdated) {
     if (emp.ID && existingMap.has(String(emp.ID).trim())) {
       const oldName = existingMap.get(String(emp.ID).trim());
       const newName = String(emp.Name).trim();
       if (oldName && newName && oldName !== newName) {
-        renamedPairs.push([oldName, newName]);
         logMutationBatch.push({
           sql: "UPDATE Training_TrainingLogs SET TraineeName = ? WHERE Center = ? AND TraineeName = ?",
           args: [newName, center, oldName]
@@ -1574,7 +1918,7 @@ export async function updateEmployeesBulkDb(updatedEmployees, centerArg = "") {
     }
   }
 
-  // 3. Find and delete logs for all deleted employees of this center (uses idx_logs_center_trainee)
+  // 3. Delete logs across ALL departments of this center for removed employees
   const deletedNames = new Set();
   for (const [id, oldName] of existingMap.entries()) {
     if (!updatedIds.has(id) && !updatedNames.has(oldName)) {
@@ -1598,20 +1942,18 @@ export async function updateEmployeesBulkDb(updatedEmployees, centerArg = "") {
     await db.batch(logMutationBatch, "write");
   }
 
-  // 4. Update Training_Employees for this center ONLY (uses idx_emp_center)
+  // 4. Update shared Training_Employees for this center ONLY
   await db.execute({
     sql: "DELETE FROM Training_Employees WHERE Center = ?;",
     args: [center]
   });
 
   const batchStatements = [];
-  const finalEmployees = [];
   for (const emp of validUpdated) {
     const id = String(emp.ID || (Math.random().toString(36).substr(2, 9) + Date.now().toString(36))).trim();
     const name = emp.Name.trim();
     const job = (emp.Job || "").trim();
     const category = (emp.Category || "").trim();
-    finalEmployees.push({ ID: id, Name: name, Job: job, Category: category });
     batchStatements.push({
       sql: "INSERT OR REPLACE INTO Training_Employees (ID, Name, Job, Category, Center) VALUES (?, ?, ?, ?, ?)",
       args: [id, name, job, category, center]
@@ -1626,33 +1968,20 @@ export async function updateEmployeesBulkDb(updatedEmployees, centerArg = "") {
     }
   }
 
+  // Invalidate ALL departments of this center since employees are shared center-wide
+  invalidateCache(center);
   invalidateCentersCache();
 
-  if (inMemoryCache[center]?.data) {
-    inMemoryCache[center].data.employees = finalEmployees;
-    if (renamedPairs.length > 0 || deletedNames.size > 0) {
-      const renameMap = new Map(renamedPairs);
-      inMemoryCache[center].data.logs = inMemoryCache[center].data.logs
-        .filter(l => !deletedNames.has(String(l.TraineeName || "").trim()))
-        .map(l => {
-          const tName = String(l.TraineeName || "").trim();
-          return renameMap.has(tName) ? { ...l, TraineeName: renameMap.get(tName) } : l;
-        });
-    }
-    inMemoryCache[center].data.categories = computeUniqueCategories(inMemoryCache[center].data.settings, finalEmployees);
-    inMemoryCache[center].expiresAt = Date.now() + CACHE_TTL_MS;
-    return inMemoryCache[center].data;
-  }
-
-  return getAllDataDb({ center, forceRefresh: true });
+  return getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
- * Deletes an employee and their corresponding training logs within a center
+ * Deletes a shared employee and their training logs across all departments of a center
  */
-export async function deleteEmployeeDb(id, fallbackName, centerArg = "") {
+export async function deleteEmployeeDb(id, fallbackName, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const center = String(centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(deptArg) || await getDefaultDepartmentForCenterDb(center);
   let empName = (fallbackName || "").trim();
 
   if (id) {
@@ -1687,33 +2016,25 @@ export async function deleteEmployeeDb(id, fallbackName, centerArg = "") {
     await db.batch(deleteBatch, "write");
   }
 
+  invalidateCache(center);
   invalidateCentersCache();
 
-  if (inMemoryCache[center]?.data) {
-    inMemoryCache[center].data.employees = inMemoryCache[center].data.employees.filter(e => {
-      if (id && String(e.ID) === String(id)) return false;
-      if (empName && String(e.Name || "").trim() === empName) return false;
-      return true;
-    });
-    if (empName) {
-      inMemoryCache[center].data.logs = inMemoryCache[center].data.logs.filter(l => String(l.TraineeName || "").trim() !== empName);
-    }
-    inMemoryCache[center].data.categories = computeUniqueCategories(inMemoryCache[center].data.settings, inMemoryCache[center].data.employees);
-    inMemoryCache[center].expiresAt = Date.now() + CACHE_TTL_MS;
-    return inMemoryCache[center].data;
-  }
-
-  return getAllDataDb({ center, forceRefresh: true });
+  return getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
- * Saves a setting item for a specific center
+ * Saves a setting item (shared per Center or isolated per Department depending on setting Type)
  */
-export async function saveSettingsItemDb(type, value, centerArg = "") {
+export async function saveSettingsItemDb(type, value, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const center = String(centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(deptArg) || await getDefaultDepartmentForCenterDb(center);
   const cleanType = String(type || "").trim();
   const cleanVal = String(value || "").trim();
+  const isDeptScoped = isDepartmentSettingType(cleanType);
+  const targetDept = isDeptScoped ? department : "";
+  const cacheKey = makeCacheKey(center, department);
+
   const singleValueTypes = [
     'Hospital_Name', 'Hospital_Logo', 'Hospital_Logo_Left', 'IC_Manager_Title', 'IC_Manager_Name', 'Hospital_Manager_Title', 'Hospital_Manager_Name',
     'Google_Sheet_ID', 'Visit_Days'
@@ -1722,55 +2043,80 @@ export async function saveSettingsItemDb(type, value, centerArg = "") {
   const isSingle = cleanType.startsWith('Password_') || singleValueTypes.includes(cleanType);
   const stmts = [];
   if (isSingle) {
-    stmts.push({
-      sql: "DELETE FROM Training_Settings WHERE Center = ? AND Type = ?",
-      args: [center, cleanType]
-    });
+    if (isDeptScoped) {
+      stmts.push({
+        sql: "DELETE FROM Training_Settings WHERE Center = ? AND Department = ? AND Type = ?",
+        args: [center, targetDept, cleanType]
+      });
+    } else {
+      stmts.push({
+        sql: "DELETE FROM Training_Settings WHERE Center = ? AND (Department = '' OR Department IS NULL) AND Type = ?",
+        args: [center, cleanType]
+      });
+    }
   }
   stmts.push({
-    sql: "INSERT INTO Training_Settings (Type, Value, Center) VALUES (?, ?, ?)",
-    args: [cleanType, cleanVal, center]
+    sql: "INSERT INTO Training_Settings (Type, Value, Center, Department) VALUES (?, ?, ?, ?)",
+    args: [cleanType, cleanVal, center, targetDept]
   });
 
   await db.batch(stmts, "write");
 
-  if (inMemoryCache[center]?.data) {
-    if (isSingle) {
-      inMemoryCache[center].data.settings = inMemoryCache[center].data.settings.filter(s => s.Type !== cleanType);
-    }
-    inMemoryCache[center].data.settings.push({ Type: cleanType, Value: cleanVal });
-    inMemoryCache[center].data.categories = computeUniqueCategories(inMemoryCache[center].data.settings, inMemoryCache[center].data.employees);
-    inMemoryCache[center].expiresAt = Date.now() + CACHE_TTL_MS;
-    return inMemoryCache[center].data;
+  if (!isDeptScoped) {
+    // Center-level setting affects all departments of this center
+    invalidateCache(center);
+    return getAllDataDb({ center, department, forceRefresh: true });
   }
 
-  return getAllDataDb({ center, forceRefresh: true });
+  if (inMemoryCache[cacheKey]?.data) {
+    if (isSingle) {
+      inMemoryCache[cacheKey].data.settings = inMemoryCache[cacheKey].data.settings.filter(s => s.Type !== cleanType);
+    }
+    inMemoryCache[cacheKey].data.settings.push({ Type: cleanType, Value: cleanVal });
+    inMemoryCache[cacheKey].data.categories = computeUniqueCategories(inMemoryCache[cacheKey].data.settings, inMemoryCache[cacheKey].data.employees);
+    inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
+    return inMemoryCache[cacheKey].data;
+  }
+
+  return getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
- * Deletes a setting item for a specific center
+ * Deletes a setting item (shared per Center or isolated per Department depending on setting Type)
  */
-export async function deleteSettingsItemDb(type, value, centerArg = "") {
+export async function deleteSettingsItemDb(type, value, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const center = String(centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(deptArg) || await getDefaultDepartmentForCenterDb(center);
   const cleanType = String(type || "").trim();
   const cleanVal = String(value || "").trim();
+  const isDeptScoped = isDepartmentSettingType(cleanType);
+  const cacheKey = makeCacheKey(center, department);
 
-  await db.execute({
-    sql: "DELETE FROM Training_Settings WHERE Center = ? AND Type = ? AND Value = ?",
-    args: [center, cleanType, cleanVal]
-  });
-
-  if (inMemoryCache[center]?.data) {
-    inMemoryCache[center].data.settings = inMemoryCache[center].data.settings.filter(
-      s => !(String(s.Type || "").trim() === cleanType && String(s.Value || "").trim() === cleanVal)
-    );
-    inMemoryCache[center].data.categories = computeUniqueCategories(inMemoryCache[center].data.settings, inMemoryCache[center].data.employees);
-    inMemoryCache[center].expiresAt = Date.now() + CACHE_TTL_MS;
-    return inMemoryCache[center].data;
+  if (isDeptScoped) {
+    await db.execute({
+      sql: "DELETE FROM Training_Settings WHERE Center = ? AND Department = ? AND Type = ? AND Value = ?",
+      args: [center, department, cleanType, cleanVal]
+    });
+  } else {
+    await db.execute({
+      sql: "DELETE FROM Training_Settings WHERE Center = ? AND (Department = '' OR Department IS NULL) AND Type = ? AND Value = ?",
+      args: [center, cleanType, cleanVal]
+    });
+    invalidateCache(center);
+    return getAllDataDb({ center, department, forceRefresh: true });
   }
 
-  return getAllDataDb({ center, forceRefresh: true });
+  if (inMemoryCache[cacheKey]?.data) {
+    inMemoryCache[cacheKey].data.settings = inMemoryCache[cacheKey].data.settings.filter(
+      s => !(String(s.Type || "").trim() === cleanType && String(s.Value || "").trim() === cleanVal)
+    );
+    inMemoryCache[cacheKey].data.categories = computeUniqueCategories(inMemoryCache[cacheKey].data.settings, inMemoryCache[cacheKey].data.employees);
+    inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
+    return inMemoryCache[cacheKey].data;
+  }
+
+  return getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
@@ -1819,28 +2165,30 @@ function replacePolicyInString(policiesStr, oldPolicy, newPolicy) {
 }
 
 /**
- * Renames a Policy across Settings, TrainingPlan, and TrainingLogs within a center
+ * Renames a Policy across Settings, TrainingPlan, and TrainingLogs within a center & department
  */
-export async function renamePolicyDb(oldPolicy, newPolicy, centerArg = "") {
+export async function renamePolicyDb(oldPolicy, newPolicy, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const center = String(centerArg || "").trim() || await getDefaultCenterDb();
+  const department = normalizeDepartmentName(deptArg) || await getDefaultDepartmentForCenterDb(center);
+  const cacheKey = makeCacheKey(center, department);
   const oldTrimmed = String(oldPolicy || "").trim();
   const newTrimmed = String(newPolicy || "").trim();
 
   if (!oldTrimmed || !newTrimmed || oldTrimmed === newTrimmed) {
-    return getAllDataDb({ center });
+    return getAllDataDb({ center, department });
   }
 
-  // 1. Update in Training_Settings (uses idx_settings_center_type)
+  // 1. Update in Training_Settings for this center & department
   await db.execute({
-    sql: "UPDATE Training_Settings SET Value = ? WHERE Center = ? AND Type = 'Policy' AND Value = ?",
-    args: [newTrimmed, center, oldTrimmed]
+    sql: "UPDATE Training_Settings SET Value = ? WHERE Center = ? AND Department = ? AND Type = 'Policy' AND Value = ?",
+    args: [newTrimmed, center, department, oldTrimmed]
   });
 
-  // 2. Update in Training_TrainingPlan (uses idx_plan_center)
+  // 2. Update in Training_TrainingPlan for this center & department
   const planRows = await db.execute({
-    sql: "SELECT rowid, Policies FROM Training_TrainingPlan WHERE Center = ? AND Policies LIKE ?",
-    args: [center, `%${oldTrimmed}%`]
+    sql: "SELECT rowid, Policies FROM Training_TrainingPlan WHERE Center = ? AND Department = ? AND Policies LIKE ?",
+    args: [center, department, `%${oldTrimmed}%`]
   });
   const updateBatch = [];
   for (const row of planRows.rows) {
@@ -1848,24 +2196,24 @@ export async function renamePolicyDb(oldPolicy, newPolicy, centerArg = "") {
     if (updatedPolicies !== row.Policies) {
       const rowId = row.rowid ?? row[0];
       updateBatch.push({
-        sql: "UPDATE Training_TrainingPlan SET Policies = ?, Center = ? WHERE rowid = ?",
-        args: [updatedPolicies, center, rowId]
+        sql: "UPDATE Training_TrainingPlan SET Policies = ?, Center = ?, Department = ? WHERE rowid = ?",
+        args: [updatedPolicies, center, department, rowId]
       });
     }
   }
 
-  // 3. Update in Training_TrainingLogs (uses idx_logs_center)
+  // 3. Update in Training_TrainingLogs for this center & department
   const logRows = await db.execute({
-    sql: "SELECT ID, rowid, Policies FROM Training_TrainingLogs WHERE Center = ? AND Policies LIKE ?",
-    args: [center, `%${oldTrimmed}%`]
+    sql: "SELECT ID, rowid, Policies FROM Training_TrainingLogs WHERE Center = ? AND Department = ? AND Policies LIKE ?",
+    args: [center, department, `%${oldTrimmed}%`]
   });
   for (const row of logRows.rows) {
     const updatedPolicies = replacePolicyInString(String(row.Policies || ""), oldTrimmed, newTrimmed);
     if (updatedPolicies !== row.Policies) {
       const logId = row.ID || row.rowid;
       updateBatch.push({
-        sql: "UPDATE Training_TrainingLogs SET Policies = ? WHERE (ID = ? OR rowid = ?) AND Center = ?",
-        args: [updatedPolicies, logId, logId, center]
+        sql: "UPDATE Training_TrainingLogs SET Policies = ? WHERE (ID = ? OR rowid = ?) AND Center = ? AND Department = ?",
+        args: [updatedPolicies, logId, logId, center, department]
       });
     }
   }
@@ -1879,23 +2227,23 @@ export async function renamePolicyDb(oldPolicy, newPolicy, centerArg = "") {
 
   invalidateCentersCache();
 
-  if (inMemoryCache[center]?.data) {
-    inMemoryCache[center].data.settings.forEach(s => {
+  if (inMemoryCache[cacheKey]?.data) {
+    inMemoryCache[cacheKey].data.settings.forEach(s => {
       if (s.Type === 'Policy' && String(s.Value || "").trim() === oldTrimmed) {
         s.Value = newTrimmed;
       }
     });
-    inMemoryCache[center].data.plan.forEach(p => {
+    inMemoryCache[cacheKey].data.plan.forEach(p => {
       p.Policies = replacePolicyInString(String(p.Policies || ""), oldTrimmed, newTrimmed);
     });
-    inMemoryCache[center].data.logs.forEach(l => {
+    inMemoryCache[cacheKey].data.logs.forEach(l => {
       l.Policies = replacePolicyInString(String(l.Policies || ""), oldTrimmed, newTrimmed);
     });
-    inMemoryCache[center].expiresAt = Date.now() + CACHE_TTL_MS;
-    return inMemoryCache[center].data;
+    inMemoryCache[cacheKey].expiresAt = Date.now() + CACHE_TTL_MS;
+    return inMemoryCache[cacheKey].data;
   }
 
-  return getAllDataDb({ center, forceRefresh: true });
+  return getAllDataDb({ center, department, forceRefresh: true });
 }
 
 /**
@@ -2038,19 +2386,21 @@ function snapDatesInPoliciesString(policiesStr, visitDays) {
 }
 
 /**
- * Saves weekly Visit_Days for a center and automatically migrates all saved dates
- * in Training_TrainingPlan and Training_TrainingLogs to the nearest matching visit day in the same month.
+ * Saves weekly Visit_Days for a center (shared across all departments) and automatically migrates
+ * all saved dates in Training_TrainingPlan and Training_TrainingLogs for that center.
  */
-export async function saveVisitDaysDb(visitDaysArg, centerArg = "") {
+export async function saveVisitDaysDb(visitDaysArg, centerArg = "", deptArg = "") {
   await createTablesAndMigrate();
   const isPayloadObj = visitDaysArg && typeof visitDaysArg === 'object' && !Array.isArray(visitDaysArg);
   const rawDays = isPayloadObj ? (visitDaysArg.trainingDays ?? visitDaysArg.days ?? visitDaysArg.visitDays ?? []) : visitDaysArg;
   const requestedCenter = isPayloadObj && visitDaysArg.center ? String(visitDaysArg.center).trim() : "";
+  const requestedDept = isPayloadObj && visitDaysArg.department ? normalizeDepartmentName(visitDaysArg.department) : "";
   const center = requestedCenter || String(centerArg || "").trim() || await getDefaultCenterDb();
+  const department = requestedDept || normalizeDepartmentName(deptArg) || await getDefaultDepartmentForCenterDb(center);
   const visitDays = normalizeVisitDays(rawDays);
   const serialized = visitDays.join(",");
 
-  // 1. Persist TrainingDays directly on Training_Centers alongside Name AND keep Training_Settings synced
+  // 1. Persist TrainingDays directly on Training_Centers alongside Name AND keep center-level Training_Settings synced
   await db.batch([
     {
       sql: "UPDATE Training_Centers SET TrainingDays = ? WHERE Name = ?;",
@@ -2061,7 +2411,7 @@ export async function saveVisitDaysDb(visitDaysArg, centerArg = "") {
       args: [center]
     },
     {
-      sql: "INSERT INTO Training_Settings (Type, Value, Center) VALUES ('Visit_Days', ?, ?);",
+      sql: "INSERT INTO Training_Settings (Type, Value, Center, Department) VALUES ('Visit_Days', ?, ?, '');",
       args: [serialized, center]
     }
   ], "write");
@@ -2069,11 +2419,10 @@ export async function saveVisitDaysDb(visitDaysArg, centerArg = "") {
   let updatedPlansCount = 0;
   let updatedLogsCount = 0;
 
-  // 2. If specific visit days are active (1..6 days), shift all saved dates to the nearest visit day
+  // 2. If specific visit days are active (1..6 days), shift all saved dates across ALL departments of this center
   if (visitDays.length > 0 && visitDays.length < 7) {
     const updateBatch = [];
 
-    // 2a. Migrate dates inside Training_TrainingPlan.Policies (indexed by Center)
     const planRows = await db.execute({
       sql: "SELECT rowid, Policies FROM Training_TrainingPlan WHERE Center = ?;",
       args: [center]
@@ -2092,7 +2441,6 @@ export async function saveVisitDaysDb(visitDaysArg, centerArg = "") {
       }
     }
 
-    // 2b. Migrate Date (and any embedded dates in Policies) in Training_TrainingLogs (indexed by Center)
     const logRows = await db.execute({
       sql: "SELECT ID, rowid, Date, Month, Year, Policies FROM Training_TrainingLogs WHERE Center = ?;",
       args: [center]
@@ -2125,10 +2473,11 @@ export async function saveVisitDaysDb(visitDaysArg, centerArg = "") {
     }
   }
 
+  // Invalidate ALL departments of this center since TrainingDays are shared center-wide
   invalidateCache(center);
   invalidateCentersCache();
 
-  const freshData = await getAllDataDb({ center, forceRefresh: true });
+  const freshData = await getAllDataDb({ center, department, forceRefresh: true });
   return {
     ...freshData,
     _visitDaysUpdateSummary: {
@@ -2265,6 +2614,7 @@ export async function importFromPreviousTursoDb(payload = {}) {
     url,
     authToken,
     targetCenter,
+    targetDepartment = "",
     sourceCenter = null,
     importEmployees = true,
     importLogs = true,
@@ -2279,11 +2629,12 @@ export async function importFromPreviousTursoDb(payload = {}) {
   const cleanUrl = String(url).trim();
   const cleanToken = authToken ? String(authToken).trim() : "";
 
-  // 1. Resolve Target Center
+  // 1. Resolve Target Center & Target Department
   let cleanTargetCenter = String(targetCenter || "").trim();
   if (!cleanTargetCenter) {
     cleanTargetCenter = await getDefaultCenterDb();
   }
+  const cleanTargetDept = normalizeDepartmentName(targetDepartment) || await getDefaultDepartmentForCenterDb(cleanTargetCenter);
 
   // Ensure target center exists in Training_Centers
   const existingCenter = await db.execute({
@@ -2292,11 +2643,22 @@ export async function importFromPreviousTursoDb(payload = {}) {
   });
   if (existingCenter.rows.length === 0) {
     const id = Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
-    await db.execute({
-      sql: "INSERT INTO Training_Centers (ID, Name, CreatedAt) VALUES (?, ?, ?);",
-      args: [id, cleanTargetCenter, new Date().toISOString()]
-    });
+    const nowIso = new Date().toISOString();
+    await db.batch([
+      {
+        sql: "INSERT INTO Training_Centers (ID, Name, CreatedAt) VALUES (?, ?, ?);",
+        args: [id, cleanTargetCenter, nowIso]
+      },
+      ...DEFAULT_STARTER_DEPARTMENTS.map(deptName => ({
+        sql: "INSERT OR IGNORE INTO Training_Departments (ID, Name, Center, CreatedAt) VALUES (?, ?, ?, ?);",
+        args: [Math.random().toString(36).substr(2, 9) + Date.now().toString(36), deptName, cleanTargetCenter, nowIso]
+      }))
+    ], "write");
   }
+  await db.execute({
+    sql: "INSERT OR IGNORE INTO Training_Departments (ID, Name, Center, CreatedAt) VALUES (?, ?, ?, ?);",
+    args: [Math.random().toString(36).substr(2, 9) + Date.now().toString(36), cleanTargetDept, cleanTargetCenter, new Date().toISOString()]
+  });
 
   // 2. Connect to remote Turso database
   let remoteDb;
@@ -2318,27 +2680,27 @@ export async function importFromPreviousTursoDb(payload = {}) {
   let importedPlanCount = 0;
   let importedSettingsCount = 0;
 
-  // 4. If mode is 'replace', clear existing records for cleanTargetCenter (uses idx_*_center)
+  // 4. If mode is 'replace', clear existing records for cleanTargetCenter / cleanTargetDept
   if (mode === 'replace') {
     const clearBatch = [];
     if (importEmployees) {
       clearBatch.push({ sql: "DELETE FROM Training_Employees WHERE Center = ?;", args: [cleanTargetCenter] });
     }
     if (importLogs) {
-      clearBatch.push({ sql: "DELETE FROM Training_TrainingLogs WHERE Center = ?;", args: [cleanTargetCenter] });
+      clearBatch.push({ sql: "DELETE FROM Training_TrainingLogs WHERE Center = ? AND Department = ?;", args: [cleanTargetCenter, cleanTargetDept] });
     }
     if (importPlan) {
-      clearBatch.push({ sql: "DELETE FROM Training_TrainingPlan WHERE Center = ?;", args: [cleanTargetCenter] });
+      clearBatch.push({ sql: "DELETE FROM Training_TrainingPlan WHERE Center = ? AND Department = ?;", args: [cleanTargetCenter, cleanTargetDept] });
     }
     if (importSettings) {
-      clearBatch.push({ sql: "DELETE FROM Training_Settings WHERE Center = ?;", args: [cleanTargetCenter] });
+      clearBatch.push({ sql: "DELETE FROM Training_Settings WHERE Center = ? AND (Department = ? OR Department = '' OR Department IS NULL);", args: [cleanTargetCenter, cleanTargetDept] });
     }
     if (clearBatch.length > 0) {
       await db.batch(clearBatch, "write");
     }
   }
 
-  // 5. Import Employees
+  // 5. Import Employees (shared per center)
   if (importEmployees && remoteTables.includes('Training_Employees')) {
     let remoteEmployeesQuery = "SELECT ID, Name, Job, Category FROM Training_Employees";
     try {
@@ -2392,7 +2754,7 @@ export async function importFromPreviousTursoDb(payload = {}) {
     }
   }
 
-  // 6. Import Training Logs
+  // 6. Import Training Logs (scoped to targetDepartment)
   if (importLogs && remoteTables.includes('Training_TrainingLogs')) {
     let remoteLogsQuery = "SELECT ID, Date, Month, Year, Category, Policies, TraineeName, Trainer, Timestamp FROM Training_TrainingLogs";
     try {
@@ -2406,8 +2768,8 @@ export async function importFromPreviousTursoDb(payload = {}) {
     const remoteLogsRes = await remoteDb.execute(remoteLogsQuery);
 
     const existingLocalLogsRes = await db.execute({
-      sql: "SELECT Date, TraineeName, Category, Policies FROM Training_TrainingLogs WHERE Center = ?;",
-      args: [cleanTargetCenter]
+      sql: "SELECT Date, TraineeName, Category, Policies FROM Training_TrainingLogs WHERE Center = ? AND Department = ?;",
+      args: [cleanTargetCenter, cleanTargetDept]
     });
     const existingLogSigs = new Set();
     for (const r of existingLocalLogsRes.rows) {
@@ -2442,8 +2804,8 @@ export async function importFromPreviousTursoDb(payload = {}) {
 
       logBatch.push({
         sql: `INSERT INTO Training_TrainingLogs 
-              (ID, Date, Month, Year, Category, Policies, TraineeName, Trainer, Timestamp, Center) 
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+              (ID, Date, Month, Year, Category, Policies, TraineeName, Trainer, Timestamp, Center, Department) 
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
         args: sanitizeSqlArgs([
           uuid,
           cleanDate || rawDate,
@@ -2454,7 +2816,8 @@ export async function importFromPreviousTursoDb(payload = {}) {
           tName,
           trainer,
           r.Timestamp || timestamp,
-          cleanTargetCenter
+          cleanTargetCenter,
+          cleanTargetDept
         ])
       });
       importedLogsCount++;
@@ -2468,7 +2831,7 @@ export async function importFromPreviousTursoDb(payload = {}) {
     }
   }
 
-  // 7. Import Training Plan
+  // 7. Import Training Plan (scoped to targetDepartment)
   if (importPlan && remoteTables.includes('Training_TrainingPlan')) {
     let remotePlanQuery = "SELECT Month, Category, Policies, Year FROM Training_TrainingPlan";
     try {
@@ -2493,11 +2856,12 @@ export async function importFromPreviousTursoDb(payload = {}) {
         const existingPlanRes = await db.execute({
           sql: `SELECT rowid, Policies FROM Training_TrainingPlan 
                 WHERE Center = ?
+                  AND Department = ?
                   AND Year = ?
                   AND Category = ?
                   AND (Month = ? OR CAST(Month AS INT) = CAST(? AS INT))
                 LIMIT 1;`,
-          args: [cleanTargetCenter, yr, cat, m, m]
+          args: [cleanTargetCenter, cleanTargetDept, yr, cat, m, m]
         });
 
         if (existingPlanRes.rows.length > 0) {
@@ -2512,14 +2876,14 @@ export async function importFromPreviousTursoDb(payload = {}) {
       }
 
       await db.execute({
-        sql: "INSERT INTO Training_TrainingPlan (Month, Category, Policies, Year, Center) VALUES (?, ?, ?, ?, ?);",
-        args: [m, cat, pol, yr, cleanTargetCenter]
+        sql: "INSERT INTO Training_TrainingPlan (Month, Category, Policies, Year, Center, Department) VALUES (?, ?, ?, ?, ?, ?);",
+        args: [m, cat, pol, yr, cleanTargetCenter, cleanTargetDept]
       });
       importedPlanCount++;
     }
   }
 
-  // 8. Import Settings (Trainers, Policies, Categories, etc.)
+  // 8. Import Settings (Center-level or Department-level based on setting Type)
   if (importSettings && remoteTables.includes('Training_Settings')) {
     let remoteSettingsQuery = "SELECT Type, Value FROM Training_Settings";
     try {
@@ -2533,11 +2897,11 @@ export async function importFromPreviousTursoDb(payload = {}) {
     const remoteSettingsRes = await remoteDb.execute(remoteSettingsQuery);
 
     const existingSettingsRes = await db.execute({
-      sql: "SELECT Type, Value FROM Training_Settings WHERE Center = ?;",
-      args: [cleanTargetCenter]
+      sql: "SELECT Type, Value, Department FROM Training_Settings WHERE Center = ? AND (Department = ? OR Department = '' OR Department IS NULL);",
+      args: [cleanTargetCenter, cleanTargetDept]
     });
     const existingSettingsSet = new Set(
-      existingSettingsRes.rows.map(r => `${String(r.Type || "").trim()}|${String(r.Value || "").trim()}`)
+      existingSettingsRes.rows.map(r => `${String(r.Type || "").trim()}|${String(r.Value || "").trim()}|${String(r.Department || "").trim()}`)
     );
 
     const settingsBatch = [];
@@ -2546,12 +2910,13 @@ export async function importFromPreviousTursoDb(payload = {}) {
       const val = String(r.Value || "").trim();
 
       if (type.startsWith('Password_') || !val) continue;
+      const rowDept = isDepartmentSettingType(type) ? cleanTargetDept : "";
 
       if (type === 'Hospital_Name') {
         const hasHospitalName = existingSettingsRes.rows.some(er => String(er.Type || "").trim() === 'Hospital_Name');
         if (!hasHospitalName) {
           settingsBatch.push({
-            sql: "INSERT INTO Training_Settings (Type, Value, Center) VALUES ('Hospital_Name', ?, ?);",
+            sql: "INSERT INTO Training_Settings (Type, Value, Center, Department) VALUES ('Hospital_Name', ?, ?, '');",
             args: [val, cleanTargetCenter]
           });
           importedSettingsCount++;
@@ -2559,13 +2924,13 @@ export async function importFromPreviousTursoDb(payload = {}) {
         continue;
       }
 
-      const sig = `${type}|${val}`;
+      const sig = `${type}|${val}|${rowDept}`;
       if (existingSettingsSet.has(sig)) continue;
       existingSettingsSet.add(sig);
 
       settingsBatch.push({
-        sql: "INSERT INTO Training_Settings (Type, Value, Center) VALUES (?, ?, ?);",
-        args: [type, val, cleanTargetCenter]
+        sql: "INSERT INTO Training_Settings (Type, Value, Center, Department) VALUES (?, ?, ?, ?);",
+        args: [type, val, cleanTargetCenter, rowDept]
       });
       importedSettingsCount++;
     }
@@ -2582,6 +2947,7 @@ export async function importFromPreviousTursoDb(payload = {}) {
   return {
     success: true,
     targetCenter: cleanTargetCenter,
+    targetDepartment: cleanTargetDept,
     stats: {
       employees: importedEmployeesCount,
       logs: importedLogsCount,

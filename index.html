@@ -797,7 +797,7 @@
             <div class="spinner"></div>
             <div class="absolute w-3 h-3 rounded-full bg-sky-500/80"></div>
         </div>
-        <p class="text-slate-800 font-extrabold text-base tracking-tight">وحدة مكافحة العدوى</p>
+        <p class="text-slate-800 font-extrabold text-base tracking-tight">منظومة التدريب الطبي</p>
         <p class="text-slate-500 text-xs font-semibold mt-1">جاري تجهيز المنظومة التدريبية...</p>
     </div>
     
@@ -1676,6 +1676,8 @@
             Loading: () => <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-current" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
         };
 
+        const DEFAULT_DEPARTMENT = 'مكافحة العدوى';
+
         const getValidStoredCenter = () => {
             try {
                 const stored = localStorage.getItem('infection_training_current_center');
@@ -1690,8 +1692,34 @@
             return "";
         };
 
+        const getValidStoredDepartment = () => {
+            try {
+                const stored = localStorage.getItem('infection_training_current_department');
+                if (stored && typeof stored === 'string') {
+                    const trimmed = stored.trim();
+                    if (trimmed && !trimmed.includes('[object')) {
+                        return trimmed;
+                    }
+                    localStorage.removeItem('infection_training_current_department');
+                }
+            } catch (e) {}
+            return DEFAULT_DEPARTMENT;
+        };
+
+        const formatDepartmentTitle = (deptName) => {
+            const clean = String(deptName || '').trim();
+            if (!clean || clean === 'مكافحة العدوى') return 'وحدة مكافحة العدوى';
+            if (/^(قسم|وحدة|إدارة)\s/.test(clean)) return clean;
+            return `قسم ${clean}`;
+        };
+
         const getInitialMockData = () => {
             const defaultCenter = getValidStoredCenter() || 'مستشفى المنيا الجامعى للعيون';
+            const defaultDept = getValidStoredDepartment() || DEFAULT_DEPARTMENT;
+            const defaultDepartments = [
+                { ID: 'dept-1', Name: 'مكافحة العدوى', sessionsCount: 0 },
+                { ID: 'dept-2', Name: 'الدواء', sessionsCount: 0 }
+            ];
             const defaultMock = { 
                 employees: [], 
                 logs: [], 
@@ -1704,8 +1732,10 @@
                 ], 
                 plan: [], 
                 categories: ["تمريض", "أطباء", "عمال", "إداريين"],
-                centers: [{ ID: 'default', Name: defaultCenter, employeesCount: 0, sessionsCount: 0 }],
-                currentCenter: defaultCenter
+                centers: [{ ID: 'default', Name: defaultCenter, employeesCount: 0, sessionsCount: 0, departments: defaultDepartments }],
+                currentCenter: defaultCenter,
+                departments: defaultDepartments,
+                currentDepartment: defaultDept
             };
             try {
                 const stored = localStorage.getItem('infection_training_mock');
@@ -1729,6 +1759,8 @@
                     parsed.categories = uniqueCategories;
                     if (!parsed.centers) parsed.centers = defaultMock.centers;
                     if (!parsed.currentCenter) parsed.currentCenter = defaultCenter;
+                    if (!parsed.departments) parsed.departments = defaultDepartments;
+                    if (!parsed.currentDepartment) parsed.currentDepartment = defaultDept;
                     return parsed;
                 }
             } catch (e) {}
@@ -1757,6 +1789,7 @@
             };
 
             const currentCenter = getValidStoredCenter();
+            const currentDepartment = getValidStoredDepartment();
 
             if (typeof google !== 'undefined' && google.script && google.script.run) {
                 return new Promise((resolve, reject) => {
@@ -1767,10 +1800,10 @@
                 let response;
                 let requestBody = "";
                 try {
-                    requestBody = JSON.stringify({ func, args: safeArgs, center: currentCenter }, getCircularReplacer());
+                    requestBody = JSON.stringify({ func, args: safeArgs, center: currentCenter, department: currentDepartment }, getCircularReplacer());
                 } catch (jsonErr) {
                     console.error("JSON Stringify Error in runServer:", jsonErr);
-                    requestBody = JSON.stringify({ func, args: [], center: currentCenter });
+                    requestBody = JSON.stringify({ func, args: [], center: currentCenter, department: currentDepartment });
                 }
 
                 try {
@@ -1813,12 +1846,14 @@
             hideLogo = false, 
             hospitalName = 'مستشفى المنيا الجامعى للعيون', 
             hospitalLogo = '', 
-            hospitalLogoLeft = '' 
+            hospitalLogoLeft = '',
+            departmentName = ''
         }) => {
             const logoRightUrl = formatGoogleDriveImageUrl(hospitalLogo);
             const logoLeftUrl = formatGoogleDriveImageUrl(hospitalLogoLeft);
             const showRight = !hideLogo && !!logoRightUrl;
             const showLeft = !hideLogo && !!logoLeftUrl;
+            const resolvedDeptTitle = formatDepartmentTitle(departmentName || getValidStoredDepartment());
 
             let padClass = 'no-logo-padding';
             if (showRight && showLeft) padClass = 'pad-both';
@@ -1861,7 +1896,7 @@
                     )}
                     <div className={`print-header-center ${padClass}`}>
                         <div style={{fontSize: '18pt', fontWeight: '800', marginBottom: '5px'}}>{hospitalName}</div>
-                        <div style={{fontSize: '14pt', fontWeight: 'bold', marginBottom: '5px', color: '#333'}}>وحدة مكافحة العدوى</div>
+                        <div style={{fontSize: '14pt', fontWeight: 'bold', marginBottom: '5px', color: '#333'}}>{resolvedDeptTitle}</div>
                         <div style={{fontSize: '12pt', fontWeight: 'bold', borderTop: '1px solid #000', paddingTop: '5px', marginTop: '5px', display: 'inline-block', paddingLeft: '20px', paddingRight: '20px'}}>
                             {title} {subtitle && <span> - {subtitle}</span>}
                         </div>
@@ -1874,7 +1909,7 @@
         // --- Common Print Footer Component ---
         const PrintFooter = () => (
             <div className="print-footer">
-                <span>تم استخراج التقرير بواسطة: نظام إدارة مكافحة العدوى | © 2026 Dr. Fady Ezzat. All Rights Reserved</span>
+                <span>تم استخراج التقرير بواسطة: نظام إدارة التدريب ({formatDepartmentTitle(getValidStoredDepartment())}) | © 2026 Dr. Fady Ezzat. All Rights Reserved</span>
                 <span>تاريخ الطباعة: {new Date().toLocaleString('ar-EG')}</span>
             </div>
         );
@@ -5894,6 +5929,8 @@
 
         const AffidavitsPage = ({ data }) => {
             const hospitalName = data?.settings?.slice().reverse().find(s => s.Type === 'Hospital_Name')?.Value || 'مستشفى المنيا الجامعى للعيون';
+            const activeDepartment = data?.currentDepartment || getValidStoredDepartment();
+            const activeDeptTitle = formatDepartmentTitle(activeDepartment);
             
             const getSetting = (type, defaultVal) => {
                 const s = data?.settings?.slice().reverse().find(item => item.Type === type);
@@ -5901,8 +5938,8 @@
             };
             const hospitalLogo = getSetting('Hospital_Logo', '');
             const hospitalLogoLeft = getSetting('Hospital_Logo_Left', '');
-            const icManagerTitle = getSetting('IC_Manager_Title', 'مدير فريق مكافحة العدوى');
-            const icManagerName = getSetting('IC_Manager_Name', 'د/ محمود رمضان عبدالسميع');
+            const icManagerTitle = getSetting('IC_Manager_Title', activeDepartment === 'مكافحة العدوى' ? 'مدير فريق مكافحة العدوى' : `رئيس ${activeDeptTitle}`);
+            const icManagerName = getSetting('IC_Manager_Name', activeDepartment === 'مكافحة العدوى' ? 'د/ محمود رمضان عبدالسميع' : '');
             const hospitalManagerTitle = getSetting('Hospital_Manager_Title', 'مدير عام المستشفى');
             const hospitalManagerName = getSetting('Hospital_Manager_Name', 'أ.د/ أحمد عبدالحميد');
 
@@ -6641,13 +6678,13 @@
                                         <div className={`certificate-header-center ${hospitalLogo && hospitalLogoLeft ? 'pad-both' : hospitalLogo ? 'pad-right' : hospitalLogoLeft ? 'pad-left' : ''}`}>
                                             <div className="hospital-title">
                                                 <div>{hospitalName}</div>
-                                                <div>وحدة مكافحة العدوى</div>
+                                                <div>{activeDeptTitle}</div>
                                             </div>
                                             <h1>إفادة تدريب</h1>
                                         </div>
                                     </div>
                                     <div className="certificate-body">
-                                        <p className="intro-line">تشهد وحدة مكافحة العدوى بـ {hospitalName}</p>
+                                        <p className="intro-line">تشهد {activeDeptTitle} بـ {hospitalName}</p>
                                         <div className="trainee-highlight">
                                             <p className="trainee-name-line">بأن {title} / {row.TraineeName}</p>
                                             <p className="trainee-job-line">الوظيفة: {row.Job || row.Category} | الفئة: {row.Category}</p>
@@ -6658,7 +6695,7 @@
                                                 {row.PoliciesList.map((p, idx) => <li key={idx}>{p}</li>)}
                                             </ul>
                                         </div>
-                                        <p className="certificate-conclusion">وذلك خلال عام {selectedYear} (في الفترة من {startDate} إلى {endDate}) ضمن الخطة التدريبية الخاصة بمكافحة العدوى</p>
+                                        <p className="certificate-conclusion">وذلك خلال عام {selectedYear} (في الفترة من {startDate} إلى {endDate}) ضمن الخطة التدريبية الخاصة بـ {activeDepartment}</p>
                                         <p className="certificate-statement">وهذه إفادة منا بذلك ،،،</p>
                                     </div>
                                     <div className="certificate-footer">
@@ -8877,7 +8914,7 @@
             );
         };
 
-        const SettingsPage = ({ data, refreshData, currentCenter, centers = [], onSelectCenter, onOpenCenterLogin, onDeleteCenter, onAddCenter, onUpdateCenterTrainingDays }) => {
+        const SettingsPage = ({ data, refreshData, currentCenter, currentDepartment = "", centers = [], onSelectCenter, onSelectDepartment, onOpenCenterLogin, onDeleteCenter, onAddCenter, onUpdateCenterTrainingDays, onAddDepartment, onDeleteDepartment }) => {
             const getSetting = (type, defaultVal) => {
                 const s = data?.settings?.slice().reverse().find(item => item.Type === type);
                 return s !== undefined ? s.Value : defaultVal;
@@ -8885,6 +8922,8 @@
             const hospitalName = getSetting('Hospital_Name', currentCenter || 'مستشفى المنيا الجامعى للعيون');
             const hospitalLogo = getSetting('Hospital_Logo', '');
             const hospitalLogoLeft = getSetting('Hospital_Logo_Left', '');
+            const activeDepartmentName = currentDepartment || data?.currentDepartment || getValidStoredDepartment();
+            const activeDeptTitle = formatDepartmentTitle(activeDepartmentName);
             const [section, setSection] = useState('trainee');
             const [localEmployees, setLocalEmployees] = useState([]);
             const [empSearch, setEmpSearch] = useState("");
@@ -8901,7 +8940,7 @@
             const [hospitalLogoLeftInput, setHospitalLogoLeftInput] = useState(hospitalLogoLeft);
             const [showTursoImport, setShowTursoImport] = useState(false);
 
-            // Multi-Center management states
+            // Multi-Center & Department management states
             const [newCenterName, setNewCenterName] = useState("");
             const [isAddingCenter, setIsAddingCenter] = useState(false);
             const [editingCenterDaysName, setEditingCenterDaysName] = useState(null);
@@ -8909,9 +8948,16 @@
             const [isSavingCenterDays, setIsSavingCenterDays] = useState(false);
             const [centerToDelete, setCenterToDelete] = useState(null);
             const [isDeletingCenter, setIsDeletingCenter] = useState(false);
+            const [addingDeptCenter, setAddingDeptCenter] = useState(null);
+            const [newDeptName, setNewDeptName] = useState("");
+            const [isSavingDept, setIsSavingDept] = useState(false);
+            const [deptToDelete, setDeptToDelete] = useState(null);
+            const [isDeletingDept, setIsDeletingDept] = useState(false);
 
-            const [icManagerTitle, setIcManagerTitle] = useState(getSetting('IC_Manager_Title', 'مدير فريق مكافحة العدوى'));
-            const [icManagerName, setIcManagerName] = useState(getSetting('IC_Manager_Name', 'د/ محمود رمضان عبدالسميع'));
+            const defaultDeptManagerTitle = activeDepartmentName === 'مكافحة العدوى' ? 'مدير فريق مكافحة العدوى' : `رئيس ${activeDeptTitle}`;
+            const defaultDeptManagerName = activeDepartmentName === 'مكافحة العدوى' ? 'د/ محمود رمضان عبدالسميع' : '';
+            const [icManagerTitle, setIcManagerTitle] = useState(getSetting('IC_Manager_Title', defaultDeptManagerTitle));
+            const [icManagerName, setIcManagerName] = useState(getSetting('IC_Manager_Name', defaultDeptManagerName));
             const [hospitalManagerTitle, setHospitalManagerTitle] = useState(getSetting('Hospital_Manager_Title', 'مدير عام المستشفى'));
             const [hospitalManagerName, setHospitalManagerName] = useState(getSetting('Hospital_Manager_Name', 'أ.د/ أحمد عبدالحميد'));
 
@@ -8919,11 +8965,11 @@
                 setHospitalNameInput(getSetting('Hospital_Name', currentCenter || 'مستشفى المنيا الجامعى للعيون'));
                 setHospitalLogoInput(getSetting('Hospital_Logo', ''));
                 setHospitalLogoLeftInput(getSetting('Hospital_Logo_Left', ''));
-                setIcManagerTitle(getSetting('IC_Manager_Title', 'مدير فريق مكافحة العدوى'));
-                setIcManagerName(getSetting('IC_Manager_Name', 'د/ محمود رمضان عبدالسميع'));
+                setIcManagerTitle(getSetting('IC_Manager_Title', defaultDeptManagerTitle));
+                setIcManagerName(getSetting('IC_Manager_Name', defaultDeptManagerName));
                 setHospitalManagerTitle(getSetting('Hospital_Manager_Title', 'مدير عام المستشفى'));
                 setHospitalManagerName(getSetting('Hospital_Manager_Name', 'أ.د/ أحمد عبدالحميد'));
-            }, [data?.settings, currentCenter]);
+            }, [data?.settings, currentCenter, activeDepartmentName]);
 
             useEffect(() => {
                 if (!singleEmpCategory && data?.categories?.length > 0) {
@@ -9288,9 +9334,48 @@
                 }
             };
 
+            const handleCreateDepartmentInSettings = async (centerName) => {
+                const cleanDept = newDeptName.trim();
+                if (!cleanDept) return showToast("يرجى إدخال اسم القسم الجديد", "error");
+                setIsSavingDept(true);
+                try {
+                    if (onAddDepartment) {
+                        await onAddDepartment(centerName, cleanDept);
+                    }
+                    setNewDeptName("");
+                    setAddingDeptCenter(null);
+                    showToast(`تمت إضافة قسم "${cleanDept}" إلى "${centerName}" بنجاح`);
+                } catch (err) {
+                    showToast(err.message || "فشل إضافة القسم", "error");
+                } finally {
+                    setIsSavingDept(false);
+                }
+            };
+
+            const handleConfirmDeleteDepartment = async () => {
+                if (!deptToDelete) return;
+                setIsDeletingDept(true);
+                try {
+                    if (onDeleteDepartment) {
+                        await onDeleteDepartment(deptToDelete.center, deptToDelete.department);
+                    }
+                    showToast(`تم حذف قسم "${deptToDelete.department}" بنجاح`);
+                    setDeptToDelete(null);
+                } catch (err) {
+                    showToast(err.message || "فشل حذف القسم", "error");
+                } finally {
+                    setIsDeletingDept(false);
+                }
+            };
+
+            const activeCenterObj = effectiveCenters.find(c => c.Name === activeCenterName);
+            const activeCenterDepartments = (activeCenterObj?.departments && activeCenterObj.departments.length > 0)
+                ? activeCenterObj.departments
+                : ((data?.departments && data.departments.length > 0) ? data.departments : [{ ID: 'default-dept', Name: activeDepartmentName, sessionsCount: 0 }]);
+
             const availableSections = [
                 {id:'trainee', l:'إدارة الموظفين'},
-                {id:'centers', l:'إدارة المراكز'},
+                {id:'centers', l:'إدارة المراكز والأقسام'},
                 {id:'other', l:'الإعدادات العامة'}
             ];
 
@@ -9314,6 +9399,10 @@
 
                     {section === 'trainee' && (
                         <div className="space-y-8 animate-in fade-in zoom-in-95 duration-300">
+                            <div className="bg-sky-50/75 border border-sky-200/80 rounded-2xl px-4 py-3 text-xs text-sky-900 font-semibold flex flex-wrap items-center justify-between gap-2">
+                                <span>كشف العاملين مشترك بين جميع أقسام المركز ({activeCenterName})، بينما سجلات وخطط التدريب منفصلة لكل قسم.</span>
+                                <span className="bg-white border border-sky-200 text-sky-700 px-2.5 py-1 rounded-lg font-bold">القسم النشط: {activeDepartmentName}</span>
+                            </div>
                             {/* Single Employee Add Card (Available for both user and admin) */}
                             <div className="card p-6 lg:p-8 space-y-4">
                                 <div className="flex items-center gap-3 text-indigo-700">
@@ -9713,7 +9802,7 @@
                                                 {/* Center Title in preview */}
                                                 <div className="text-center px-4 flex-1">
                                                     <div className="font-extrabold text-base lg:text-lg text-slate-900">{hospitalName}</div>
-                                                    <div className="font-bold text-xs lg:text-sm text-slate-600">وحدة مكافحة العدوى</div>
+                                                    <div className="font-bold text-xs lg:text-sm text-slate-600">{activeDeptTitle}</div>
                                                     <div className="text-[11px] font-bold border-t border-slate-400 mt-1 pt-1 inline-block px-3">
                                                         كشف حضور تدريب / إفادة تدريب
                                                     </div>
@@ -9751,15 +9840,18 @@
                                 </div>
                             </div>
                             <div className="card p-6 lg:p-8 space-y-4 md:col-span-2">
-                                <h4 className="font-bold text-slate-800 flex items-center gap-2"><Icons.Certificate /> توقيعات إفادة التدريب</h4>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <h4 className="font-bold text-slate-800 flex items-center gap-2"><Icons.Certificate /> توقيعات إفادة التدريب</h4>
+                                    <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-lg">القسم: {activeDepartmentName}</span>
+                                </div>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     <div className="space-y-2 p-4 bg-slate-50 rounded-xl border border-slate-100">
-                                        <label className="text-sm font-bold text-slate-600">توقيع مكافحة العدوى</label>
-                                        <input value={icManagerTitle} onChange={e => setIcManagerTitle(e.target.value)} placeholder="اللقب صفة (مثل: مدير فريق مكافحة العدوى)" className="input-base text-sm" />
+                                        <label className="text-sm font-bold text-slate-600">توقيع {activeDeptTitle} (خاص بالقسم)</label>
+                                        <input value={icManagerTitle} onChange={e => setIcManagerTitle(e.target.value)} placeholder={`اللقب صفة (مثل: ${defaultDeptManagerTitle})`} className="input-base text-sm" />
                                         <input value={icManagerName} onChange={e => setIcManagerName(e.target.value)} placeholder="الاسم (مثل: د/ محمود رمضان)" className="input-base text-sm" />
                                     </div>
                                     <div className="space-y-2 p-4 bg-slate-50 rounded-xl border border-slate-100">
-                                        <label className="text-sm font-bold text-slate-600">توقيع إدارة المستشفى</label>
+                                        <label className="text-sm font-bold text-slate-600">توقيع إدارة المستشفى (مشترك للمركز)</label>
                                         <input value={hospitalManagerTitle} onChange={e => setHospitalManagerTitle(e.target.value)} placeholder="اللقب صفة (مثل: مدير عام المستشفى)" className="input-base text-sm" />
                                         <input value={hospitalManagerName} onChange={e => setHospitalManagerName(e.target.value)} placeholder="الاسم (مثل: أ.د/ أحمد عبدالحميد)" className="input-base text-sm" />
                                     </div>
@@ -9770,7 +9862,10 @@
                                 </button>
                             </div>
                             <div className="card p-6 lg:p-8 space-y-6">
-                                <h4 className="font-bold text-slate-800 flex items-center gap-2"><Icons.Plan /> إدارة المواضيع</h4>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <h4 className="font-bold text-slate-800 flex items-center gap-2"><Icons.Plan /> إدارة المواضيع / السياسات</h4>
+                                    <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-lg">خاصة بقسم {activeDepartmentName}</span>
+                                </div>
                                 <div className="flex gap-2">
                                     <input value={newItem} onChange={e => setNewItem(e.target.value)} placeholder="أضف موضوع جديد..." className="input-base" />
                                     <button onClick={() => handleAddItem('Policy')} className="btn-primary px-4 bg-slate-800 hover:bg-slate-900 shadow-none"><span className="text-xl">+</span></button>
@@ -9831,7 +9926,10 @@
                                 </div>
                             </div>
                             <div className="card p-6 lg:p-8 space-y-6">
-                                <h4 className="font-bold text-slate-800 flex items-center gap-2"><Icons.Training /> إدارة المدربين</h4>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <h4 className="font-bold text-slate-800 flex items-center gap-2"><Icons.Training /> إدارة المدربين</h4>
+                                    <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-lg">خاص بقسم {activeDepartmentName}</span>
+                                </div>
                                 <div className="flex gap-2">
                                     <input value={newTrainerInput} onChange={e => setNewTrainerInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleAddItem('Trainer')} placeholder="أضف مدرب جديد..." className="input-base" />
                                     <button onClick={() => handleAddItem('Trainer')} className="btn-primary px-4 bg-slate-800 hover:bg-slate-900 shadow-none"><span className="text-xl">+</span></button>
@@ -9879,10 +9977,13 @@
                                             <Icons.Building size={28} />
                                         </div>
                                         <div>
-                                            <span className="text-[11px] font-bold text-sky-700 block mb-0.5">المركز الطبي النشط حالياً</span>
-                                            <h3 className="text-xl lg:text-2xl font-black tracking-tight text-slate-900">{activeCenterName}</h3>
+                                            <span className="text-[11px] font-bold text-sky-700 block mb-0.5">المركز والقسم النشط حالياً</span>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <h3 className="text-xl lg:text-2xl font-black tracking-tight text-slate-900">{activeCenterName}</h3>
+                                                <span className="text-xs font-extrabold bg-indigo-600 text-white px-3 py-1 rounded-lg shadow-sm">{activeDepartmentName}</span>
+                                            </div>
                                             <p className="text-xs text-slate-600 mt-1 font-semibold tabular-nums">
-                                                {(data?.employees || []).length} موظف · {(data?.logs || []).length} سجل تدريب معزول
+                                                {(data?.employees || []).length} موظف (مشترك للمركز) · {(data?.logs || []).length} سجل تدريب (خاص بقسم {activeDepartmentName})
                                             </p>
                                         </div>
                                     </div>
@@ -9894,7 +9995,7 @@
                                                 className="btn-primary text-xs py-2.5 px-4 flex-1 md:flex-none"
                                             >
                                                 <Icons.SwitchCenter size={16} />
-                                                <span>شاشة تسجيل دخول المراكز</span>
+                                                <span>شاشة المراكز والأقسام</span>
                                             </button>
                                         )}
                                         <button
@@ -9907,6 +10008,28 @@
                                         </button>
                                     </div>
                                 </div>
+                                {activeCenterDepartments.length > 1 && (
+                                    <div className="mt-4 pt-4 border-t border-slate-200/70 flex flex-wrap items-center gap-2">
+                                        <span className="text-xs font-bold text-slate-600 ml-1">تبديل سريع للقسم:</span>
+                                        {activeCenterDepartments.map(dept => {
+                                            const isCurrDept = dept.Name === activeDepartmentName;
+                                            return (
+                                                <button
+                                                    key={dept.ID || dept.Name}
+                                                    type="button"
+                                                    onClick={() => !isCurrDept && onSelectDepartment && onSelectDepartment(dept.Name)}
+                                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                                                        isCurrDept
+                                                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                                                            : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/50'
+                                                    }`}
+                                                >
+                                                    {dept.Name}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                )}
                             </div>
 
                             {/* Add New Center Card */}
@@ -9915,7 +10038,7 @@
                                     <div className="bg-indigo-100 p-2 rounded-lg"><Icons.Building size={20} /></div>
                                     <div>
                                         <h4 className="font-bold text-base lg:text-lg">إضافة مركز طبي / مستشفى جديد</h4>
-                                        <p className="text-xs text-slate-400">كل مركز يمتلك قاعدة موظفين وخطط وسجلات وأيام تدريب مستقلة تماماً</p>
+                                        <p className="text-xs text-slate-400">يتم إنشاء قسمي (مكافحة العدوى) و(الدواء) تلقائياً لكل مركز جديد، مع إمكانية إضافة أقسام أخرى</p>
                                     </div>
                                 </div>
                                 <form onSubmit={handleCreateCenterInSettings} className="flex flex-col sm:flex-row gap-3">
@@ -9942,7 +10065,7 @@
                             <div className="card p-6 lg:p-8 space-y-5">
                                 <div className="flex items-center justify-between">
                                     <h4 className="font-bold text-slate-800 text-base lg:text-lg flex items-center gap-2">
-                                        <span>المراكز المسجلة</span>
+                                        <span>المراكز المسجلة وأقسامها</span>
                                         <span className="text-xs bg-slate-100 text-slate-600 px-2.5 py-0.5 rounded-full font-bold">{effectiveCenters.length}</span>
                                     </h4>
                                 </div>
@@ -9955,6 +10078,10 @@
                                             : (isActive ? getVisitDaysFromSettings(data?.settings) : []);
                                         const isEditingDays = editingCenterDaysName === centerObj.Name;
                                         const orderedDayLabels = ARABIC_WEEKDAYS.filter(d => centerDays.includes(d.id));
+                                        const centerDepts = (Array.isArray(centerObj.departments) && centerObj.departments.length > 0)
+                                            ? centerObj.departments
+                                            : [{ ID: 'd-ic', Name: 'مكافحة العدوى', sessionsCount: centerObj.sessionsCount ?? 0 }, { ID: 'd-drug', Name: 'الدواء', sessionsCount: 0 }];
+                                        const isAddingDeptHere = addingDeptCenter === centerObj.Name;
                                         return (
                                             <div
                                                 key={centerObj.ID || centerObj.Name}
@@ -9994,7 +10121,7 @@
                                                             <div className="flex items-center justify-between gap-2">
                                                                 <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
                                                                     <Icons.Plan />
-                                                                    <span>أيام التدريب</span>
+                                                                    <span>أيام التدريب (مشتركة للمركز)</span>
                                                                 </span>
                                                                 <button
                                                                     type="button"
@@ -10055,7 +10182,7 @@
                                                                 })}
                                                             </div>
                                                             <p className="text-[11px] text-sky-800/90 leading-relaxed">
-                                                                يتم تحديث تواريخ الخطة وسجلات هذا المركز تلقائياً إلى أقرب يوم تدريب محدد.
+                                                                يتم تحديث تواريخ الخطة وسجلات جميع أقسام هذا المركز تلقائياً إلى أقرب يوم تدريب محدد.
                                                             </p>
                                                             <div className="flex flex-wrap items-center gap-2">
                                                                 <button
@@ -10088,17 +10215,116 @@
                                                             </div>
                                                         </div>
                                                     )}
+
+                                                    {/* Center Departments Box */}
+                                                    <div className="bg-indigo-50/45 border border-indigo-200/75 rounded-xl p-3 space-y-2.5">
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="text-[11px] font-bold text-indigo-900">
+                                                                الأقسام التدريبية ({centerDepts.length})
+                                                            </span>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    if (isAddingDeptHere) {
+                                                                        setAddingDeptCenter(null);
+                                                                        setNewDeptName("");
+                                                                    } else {
+                                                                        setAddingDeptCenter(centerObj.Name);
+                                                                        setNewDeptName("");
+                                                                    }
+                                                                }}
+                                                                className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 bg-white hover:bg-indigo-100/70 border border-indigo-200 px-2.5 py-1 rounded-lg transition-all flex items-center gap-1"
+                                                            >
+                                                                <Icons.Plus />
+                                                                <span>{isAddingDeptHere ? "إغلاق" : "إضافة قسم"}</span>
+                                                            </button>
+                                                        </div>
+
+                                                        <div className="flex flex-wrap gap-1.5">
+                                                            {centerDepts.map(dept => {
+                                                                const isDeptActive = isActive && dept.Name === activeDepartmentName;
+                                                                return (
+                                                                    <div
+                                                                        key={dept.ID || dept.Name}
+                                                                        className={`inline-flex items-center rounded-lg border text-xs font-bold transition-all overflow-hidden ${
+                                                                            isDeptActive
+                                                                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                                                                                : 'bg-white text-slate-700 border-indigo-200/90 hover:border-indigo-400'
+                                                                        }`}
+                                                                    >
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => onSelectCenter && onSelectCenter(centerObj.Name, dept.Name)}
+                                                                            className="px-2.5 py-1.5 flex items-center gap-1.5 text-right"
+                                                                            title={`الدخول إلى ${centerObj.Name} — قسم ${dept.Name}`}
+                                                                        >
+                                                                            <span>{dept.Name}</span>
+                                                                            <span className={`text-[10px] px-1.5 py-0.5 rounded tabular-nums ${
+                                                                                isDeptActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                                                                            }`}>
+                                                                                {dept.sessionsCount ?? 0}
+                                                                            </span>
+                                                                        </button>
+                                                                        {centerDepts.length > 1 && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    setDeptToDelete({ center: centerObj.Name, department: dept.Name });
+                                                                                }}
+                                                                                className={`px-1.5 py-1.5 border-r text-[11px] transition-colors ${
+                                                                                    isDeptActive
+                                                                                        ? 'border-indigo-500 text-indigo-100 hover:bg-red-500 hover:text-white'
+                                                                                        : 'border-slate-100 text-slate-400 hover:text-red-600 hover:bg-red-50'
+                                                                                }`}
+                                                                                title={`حذف قسم ${dept.Name}`}
+                                                                            >
+                                                                                ×
+                                                                            </button>
+                                                                        )}
+                                                                    </div>
+                                                                );
+                                                            })}
+                                                        </div>
+
+                                                        {isAddingDeptHere && (
+                                                            <div className="flex items-center gap-1.5 pt-1">
+                                                                <input
+                                                                    type="text"
+                                                                    value={newDeptName}
+                                                                    onChange={e => setNewDeptName(e.target.value)}
+                                                                    onKeyDown={e => {
+                                                                        if (e.key === 'Enter') {
+                                                                            e.preventDefault();
+                                                                            handleCreateDepartmentInSettings(centerObj.Name);
+                                                                        }
+                                                                    }}
+                                                                    placeholder="اسم القسم (مثل: الجودة، السلامة)..."
+                                                                    className="input-base text-xs py-1.5 px-2.5 flex-1 bg-white"
+                                                                    disabled={isSavingDept}
+                                                                />
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleCreateDepartmentInSettings(centerObj.Name)}
+                                                                    disabled={isSavingDept || !newDeptName.trim()}
+                                                                    className="btn-primary py-1.5 px-3 text-xs font-bold whitespace-nowrap"
+                                                                >
+                                                                    {isSavingDept ? <Icons.Loading /> : "حفظ"}
+                                                                </button>
+                                                            </div>
+                                                        )}
+                                                    </div>
                                                 </div>
 
                                                 <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
                                                     {isActive ? (
                                                         <div className="flex-1 text-center text-xs font-bold text-indigo-600 py-2 bg-indigo-50 rounded-xl">
-                                                            أنت تعمل في هذا المركز حالياً
+                                                            نشط الآن — قسم {activeDepartmentName}
                                                         </div>
                                                     ) : (
                                                         <button
                                                             type="button"
-                                                            onClick={() => onSelectCenter && onSelectCenter(centerObj.Name)}
+                                                            onClick={() => onSelectCenter && onSelectCenter(centerObj.Name, centerDepts[0]?.Name || DEFAULT_DEPARTMENT)}
                                                             className="flex-1 btn-primary py-2 text-xs font-bold flex items-center justify-center gap-1.5"
                                                         >
                                                             <Icons.SwitchCenter size={15} />
@@ -10136,7 +10362,7 @@
                                             </div>
                                         </div>
                                         <p className="text-xs text-slate-600 leading-relaxed bg-red-50/60 border border-red-100 p-4 rounded-2xl font-semibold">
-                                            هل أنت متأكد من حذف المركز <strong className="text-red-700">"{centerToDelete}"</strong>؟ سيتم مسح جميع الموظفين وسجلات التدريب والخطط والإعدادات الخاصة بهذا المركز نهائياً.
+                                            هل أنت متأكد من حذف المركز <strong className="text-red-700">"{centerToDelete}"</strong>؟ سيتم مسح جميع الموظفين والأقسام وسجلات التدريب والخطط والإعدادات الخاصة بهذا المركز نهائياً.
                                         </p>
                                         <div className="flex gap-3">
                                             <button
@@ -10159,6 +10385,44 @@
                                     </div>
                                 </div>
                             )}
+
+                            {/* Delete Department Confirmation Modal */}
+                            {deptToDelete && (
+                                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+                                    <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl border border-slate-100">
+                                        <div className="flex items-center gap-3 text-red-600">
+                                            <div className="w-11 h-11 bg-red-50 rounded-2xl flex items-center justify-center shrink-0">
+                                                <Icons.Trash />
+                                            </div>
+                                            <div>
+                                                <h4 className="font-black text-base text-slate-800">تأكيد حذف القسم</h4>
+                                                <p className="text-xs text-slate-500">لا يؤثر على كشف العاملين أو الأقسام الأخرى</p>
+                                            </div>
+                                        </div>
+                                        <p className="text-xs text-slate-600 leading-relaxed bg-red-50/60 border border-red-100 p-4 rounded-2xl font-semibold">
+                                            هل أنت متأكد من حذف قسم <strong className="text-red-700">"{deptToDelete.department}"</strong> من مركز <strong>"{deptToDelete.center}"</strong>؟ سيتم مسح سجلات التدريب والخطط والسياسات الخاصة بهذا القسم فقط.
+                                        </p>
+                                        <div className="flex gap-3">
+                                            <button
+                                                type="button"
+                                                onClick={() => setDeptToDelete(null)}
+                                                disabled={isDeletingDept}
+                                                className="btn-secondary flex-1 py-2.5 text-xs font-bold"
+                                            >
+                                                إلغاء
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={handleConfirmDeleteDepartment}
+                                                disabled={isDeletingDept}
+                                                className="flex-1 bg-red-600 hover:bg-red-700 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5"
+                                            >
+                                                {isDeletingDept ? <Icons.Loading /> : "نعم، احذف القسم"}
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     )}
 
@@ -10172,11 +10436,11 @@
                             onImportSuccess={async (importedTargetCenter) => {
                                 setShowTursoImport(false);
                                 if (importedTargetCenter && typeof importedTargetCenter === 'string' && onSelectCenter) {
-                                    await onSelectCenter(importedTargetCenter, true);
+                                    await onSelectCenter(importedTargetCenter, activeDepartmentName, true);
                                     showToast(`تم استيراد البيانات والتبديل إلى المركز "${importedTargetCenter}" بنجاح`);
                                 } else {
                                     try {
-                                        const freshData = await runServer('getAllData', { center: activeCenterName, forceRefresh: true });
+                                        const freshData = await runServer('getAllData', { center: activeCenterName, department: activeDepartmentName, forceRefresh: true });
                                         refreshData(freshData);
                                         showToast("تم تحديث السجلات بنجاح بعد الاستيراد");
                                     } catch (e) {}
@@ -10658,7 +10922,7 @@
             );
         };
 
-        const CenterLoginPage = ({ centers = [], currentCenter = "", onSelectCenter, onAddCenter, onDeleteCenter, onUpdateCenterTrainingDays, onCloseIfActive, isLoading = false }) => {
+        const CenterLoginPage = ({ centers = [], currentCenter = "", currentDepartment = "", onSelectCenter, onAddCenter, onDeleteCenter, onUpdateCenterTrainingDays, onAddDepartment, onDeleteDepartment, onCloseIfActive, isLoading = false }) => {
             const showToast = useToast();
             const [search, setSearch] = useState("");
             const [newCenterName, setNewCenterName] = useState("");
@@ -10670,6 +10934,11 @@
             const [centerToDelete, setCenterToDelete] = useState(null);
             const [isDeleting, setIsDeleting] = useState(false);
             const [showTursoImport, setShowTursoImport] = useState(false);
+            const [addingDeptCenter, setAddingDeptCenter] = useState(null);
+            const [newDeptName, setNewDeptName] = useState("");
+            const [isSavingDept, setIsSavingDept] = useState(false);
+            const [deptToDelete, setDeptToDelete] = useState(null);
+            const [isDeletingDept, setIsDeletingDept] = useState(false);
 
             const filteredCenters = useMemo(() => {
                 const q = search.trim().toLowerCase();
@@ -10732,8 +11001,8 @@
                     await onAddCenter(clean, newCenterTrainingDays);
                     setNewCenterName("");
                     setNewCenterTrainingDays([]);
-                    showToast(`تمت إضافة المركز "${clean}" وحفظ أيام التدريب بنجاح`);
-                    await onSelectCenter(clean);
+                    showToast(`تمت إضافة المركز "${clean}" وحفظ أيام التدريب والأقسام الافتراضية بنجاح`);
+                    await onSelectCenter(clean, DEFAULT_DEPARTMENT);
                 } catch (err) {
                     showToast(err.message || "فشل إضافة المركز", "error");
                 } finally {
@@ -10755,6 +11024,40 @@
                 }
             };
 
+            const handleCreateDepartment = async (centerName) => {
+                const cleanDept = newDeptName.trim();
+                if (!cleanDept) return showToast("يرجى إدخال اسم القسم الجديد", "error");
+                setIsSavingDept(true);
+                try {
+                    if (onAddDepartment) {
+                        await onAddDepartment(centerName, cleanDept);
+                    }
+                    setNewDeptName("");
+                    setAddingDeptCenter(null);
+                    showToast(`تمت إضافة قسم "${cleanDept}" إلى "${centerName}" بنجاح`);
+                } catch (err) {
+                    showToast(err.message || "فشل إضافة القسم", "error");
+                } finally {
+                    setIsSavingDept(false);
+                }
+            };
+
+            const handleConfirmDeleteDept = async () => {
+                if (!deptToDelete) return;
+                setIsDeletingDept(true);
+                try {
+                    if (onDeleteDepartment) {
+                        await onDeleteDepartment(deptToDelete.center, deptToDelete.department);
+                    }
+                    showToast(`تم حذف قسم "${deptToDelete.department}" بنجاح`);
+                    setDeptToDelete(null);
+                } catch (err) {
+                    showToast(err.message || "فشل حذف القسم", "error");
+                } finally {
+                    setIsDeletingDept(false);
+                }
+            };
+
             return (
                 <div className="min-h-screen bg-gradient-to-br from-slate-50 via-sky-50/50 to-indigo-50/40 flex flex-col justify-center p-4 lg:p-8 fade-in">
                     <div className="max-w-4xl w-full mx-auto space-y-6">
@@ -10765,9 +11068,9 @@
                                     <Icons.Logo size={52} />
                                 </div>
                                 <div>
-                                    <h1 className="text-xl lg:text-2xl font-black text-slate-900" style={{textWrap: 'balance'}}>اختيار وتبديل المراكز الطبية</h1>
+                                    <h1 className="text-xl lg:text-2xl font-black text-slate-900" style={{textWrap: 'balance'}}>اختيار المركز الطبي والقسم التدريبي</h1>
                                     <p className="text-xs lg:text-sm text-slate-500 font-semibold mt-1">
-                                        اختر المركز للدخول إلى بياناته المعزولة أو أضف مركزاً جديداً وحدد أيام التدريب الخاصة به
+                                        اختر المركز والقسم (مثل مكافحة العدوى أو الدواء) للعمل على بياناته المنفصلة، مع مشاركة كشف العاملين وأيام التدريب داخل المركز
                                     </p>
                                 </div>
                             </div>
@@ -10822,7 +11125,7 @@
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                         <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
                                             <Icons.Plan />
-                                            <span>أيام التدريب الخاصة بالمركز (اختياري — تُحفظ مع اسم المركز)</span>
+                                            <span>أيام التدريب الخاصة بالمركز (اختياري — تُحفظ مع اسم المركز وتُطبق على جميع أقسامه)</span>
                                         </span>
                                         <span className="text-[11px] font-bold text-sky-700 bg-sky-50 border border-sky-200/80 px-2.5 py-0.5 rounded-lg">
                                             {formatTrainingDaysSummary(newCenterTrainingDays)}
@@ -10885,6 +11188,10 @@
                                     const centerDays = normalizeCenterTrainingDays(c.trainingDays);
                                     const isEditingDays = editingCenterDaysName === c.Name;
                                     const orderedDayLabels = ARABIC_WEEKDAYS.filter(d => centerDays.includes(d.id));
+                                    const centerDepts = (Array.isArray(c.departments) && c.departments.length > 0)
+                                        ? c.departments
+                                        : [{ ID: 'd-ic', Name: 'مكافحة العدوى', sessionsCount: c.sessionsCount ?? 0 }, { ID: 'd-drug', Name: 'الدواء', sessionsCount: 0 }];
+                                    const isAddingDeptHere = addingDeptCenter === c.Name;
                                     return (
                                         <div
                                             key={c.ID || c.Name}
@@ -10987,7 +11294,7 @@
                                                             })}
                                                         </div>
                                                         <p className="text-[11px] text-sky-800/90 leading-relaxed">
-                                                            يتم تحديث تواريخ الخطة وسجلات هذا المركز تلقائياً إلى أقرب يوم تدريب محدد.
+                                                            يتم تحديث تواريخ الخطة وسجلات جميع أقسام هذا المركز تلقائياً إلى أقرب يوم تدريب محدد.
                                                         </p>
                                                         <div className="flex flex-wrap items-center gap-2">
                                                             <button
@@ -11020,17 +11327,119 @@
                                                         </div>
                                                     </div>
                                                 )}
+
+                                                {/* Departments Selector inside Center Card */}
+                                                <div className="bg-indigo-50/45 border border-indigo-200/75 rounded-xl p-3 space-y-2.5">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="text-[11px] font-bold text-indigo-900">
+                                                            اختر القسم التدريبي للدخول ({centerDepts.length})
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (isAddingDeptHere) {
+                                                                    setAddingDeptCenter(null);
+                                                                    setNewDeptName("");
+                                                                } else {
+                                                                    setAddingDeptCenter(c.Name);
+                                                                    setNewDeptName("");
+                                                                }
+                                                            }}
+                                                            disabled={isLoading}
+                                                            className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 bg-white hover:bg-indigo-100/70 border border-indigo-200 px-2 py-1 rounded-lg transition-all flex items-center gap-1"
+                                                        >
+                                                            <Icons.Plus />
+                                                            <span>{isAddingDeptHere ? "إغلاق" : "إضافة قسم"}</span>
+                                                        </button>
+                                                    </div>
+
+                                                    <div className="flex flex-wrap gap-1.5">
+                                                        {centerDepts.map(dept => {
+                                                            const isDeptActive = isActive && dept.Name === currentDepartment;
+                                                            return (
+                                                                <div
+                                                                    key={dept.ID || dept.Name}
+                                                                    className={`inline-flex items-center rounded-lg border text-xs font-bold transition-all overflow-hidden ${
+                                                                        isDeptActive
+                                                                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                                                                            : 'bg-white text-slate-700 border-indigo-200/90 hover:border-indigo-400 hover:bg-indigo-50/40'
+                                                                    }`}
+                                                                >
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => onSelectCenter(c.Name, dept.Name)}
+                                                                        disabled={isLoading}
+                                                                        className="px-2.5 py-1.5 flex items-center gap-1.5 text-right"
+                                                                        title={`الدخول إلى ${c.Name} — قسم ${dept.Name}`}
+                                                                    >
+                                                                        <span>{dept.Name}</span>
+                                                                        <span className={`text-[10px] px-1.5 py-0.5 rounded tabular-nums ${
+                                                                            isDeptActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                                                                        }`}>
+                                                                            {dept.sessionsCount ?? 0}
+                                                                        </span>
+                                                                    </button>
+                                                                    {centerDepts.length > 1 && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={(e) => {
+                                                                                e.stopPropagation();
+                                                                                setDeptToDelete({ center: c.Name, department: dept.Name });
+                                                                            }}
+                                                                            disabled={isLoading}
+                                                                            className={`px-1.5 py-1.5 border-r text-[11px] transition-colors ${
+                                                                                isDeptActive
+                                                                                    ? 'border-indigo-500 text-indigo-100 hover:bg-red-500 hover:text-white'
+                                                                                    : 'border-slate-100 text-slate-400 hover:text-red-600 hover:bg-red-50'
+                                                                            }`}
+                                                                            title={`حذف قسم ${dept.Name}`}
+                                                                        >
+                                                                            ×
+                                                                        </button>
+                                                                    )}
+                                                                </div>
+                                                            );
+                                                        })}
+                                                    </div>
+
+                                                    {isAddingDeptHere && (
+                                                        <div className="flex items-center gap-1.5 pt-1">
+                                                            <input
+                                                                type="text"
+                                                                value={newDeptName}
+                                                                onChange={e => setNewDeptName(e.target.value)}
+                                                                onKeyDown={e => {
+                                                                    if (e.key === 'Enter') {
+                                                                        e.preventDefault();
+                                                                        handleCreateDepartment(c.Name);
+                                                                    }
+                                                                }}
+                                                                placeholder="اسم القسم الجديد (مثل: الجودة)..."
+                                                                className="input-base text-xs py-1.5 px-2.5 flex-1 bg-white"
+                                                                disabled={isSavingDept}
+                                                            />
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleCreateDepartment(c.Name)}
+                                                                disabled={isSavingDept || !newDeptName.trim()}
+                                                                className="btn-primary py-1.5 px-3 text-xs font-bold whitespace-nowrap"
+                                                            >
+                                                                {isSavingDept ? <Icons.Loading /> : "حفظ"}
+                                                            </button>
+                                                        </div>
+                                                    )}
+                                                </div>
                                             </div>
 
                                             <div className="flex items-center gap-2 pt-3 border-t border-slate-200/60">
                                                 <button
                                                     type="button"
-                                                    onClick={() => onSelectCenter(c.Name)}
+                                                    onClick={() => onSelectCenter(c.Name, isActive ? currentDepartment : (centerDepts[0]?.Name || DEFAULT_DEPARTMENT))}
                                                     disabled={isLoading}
                                                     className="btn-primary flex-1 py-2.5 text-xs font-bold"
                                                 >
                                                     {isLoading ? <Icons.Loading /> : <Icons.SwitchCenter size={16} />}
-                                                    <span>{isActive ? "متابعة العمل في هذا المركز" : "دخول المركز"}</span>
+                                                    <span>{isActive ? `متابعة العمل (${currentDepartment || DEFAULT_DEPARTMENT})` : `دخول (${centerDepts[0]?.Name || DEFAULT_DEPARTMENT})`}</span>
                                                 </button>
                                                 {centers.length > 1 && (
                                                     <button
@@ -11056,7 +11465,7 @@
                             <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl border border-slate-100">
                                 <h4 className="font-black text-base text-slate-800">تأكيد حذف المركز</h4>
                                 <p className="text-xs text-slate-600 leading-relaxed bg-red-50/70 border border-red-100 p-4 rounded-2xl font-semibold">
-                                    هل أنت متأكد من حذف المركز <strong className="text-red-700">"{centerToDelete}"</strong>؟ سيتم حذف جميع الموظفين وسجلات التدريب والخطط الخاصة به نهائياً.
+                                    هل أنت متأكد من حذف المركز <strong className="text-red-700">"{centerToDelete}"</strong>؟ سيتم حذف جميع الموظفين والأقسام وسجلات التدريب والخطط الخاصة به نهائياً.
                                 </p>
                                 <div className="flex gap-3">
                                     <button
@@ -11080,6 +11489,35 @@
                         </div>
                     )}
 
+                    {deptToDelete && (
+                        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+                            <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl border border-slate-100">
+                                <h4 className="font-black text-base text-slate-800">تأكيد حذف القسم</h4>
+                                <p className="text-xs text-slate-600 leading-relaxed bg-red-50/70 border border-red-100 p-4 rounded-2xl font-semibold">
+                                    هل أنت متأكد من حذف قسم <strong className="text-red-700">"{deptToDelete.department}"</strong> من مركز <strong>"{deptToDelete.center}"</strong>؟ سيتم حذف سجلات وخطط هذا القسم فقط دون المساس بكشف العاملين أو الأقسام الأخرى.
+                                </p>
+                                <div className="flex gap-3">
+                                    <button
+                                        type="button"
+                                        onClick={() => setDeptToDelete(null)}
+                                        disabled={isDeletingDept}
+                                        className="btn-secondary flex-1 py-2.5 text-xs font-bold"
+                                    >
+                                        إلغاء
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={handleConfirmDeleteDept}
+                                        disabled={isDeletingDept}
+                                        className="flex-1 bg-red-600 hover:bg-red-700 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition-all flex items-center justify-center gap-1.5"
+                                    >
+                                        {isDeletingDept ? <Icons.Loading /> : "حذف القسم نهائياً"}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
                     {showTursoImport && (
                         <TursoImportModal
                             isOpen={showTursoImport}
@@ -11089,7 +11527,7 @@
                             onImportSuccess={async (importedTargetCenter) => {
                                 setShowTursoImport(false);
                                 if (importedTargetCenter && typeof importedTargetCenter === 'string') {
-                                    await onSelectCenter(importedTargetCenter, true);
+                                    await onSelectCenter(importedTargetCenter, DEFAULT_DEPARTMENT, true);
                                     showToast(`تم استيراد البيانات والدخول إلى "${importedTargetCenter}"`);
                                 }
                             }}
@@ -11103,6 +11541,7 @@
             const [data, setData] = useState(null);
             const [centers, setCenters] = useState([]);
             const [currentCenter, setCurrentCenter] = useState(() => getValidStoredCenter());
+            const [currentDepartment, setCurrentDepartment] = useState(() => getValidStoredDepartment());
             const [showCenterLogin, setShowCenterLogin] = useState(false);
             const [isLoadingCenter, setIsLoadingCenter] = useState(false);
             const [view, setView] = useState('stats');
@@ -11115,13 +11554,20 @@
                 if (updatedData?.centers && Array.isArray(updatedData.centers)) {
                     setCenters(updatedData.centers);
                 }
+                if (updatedData?.currentDepartment && typeof updatedData.currentDepartment === 'string') {
+                    setCurrentDepartment(updatedData.currentDepartment);
+                    try {
+                        localStorage.setItem('infection_training_current_department', updatedData.currentDepartment);
+                    } catch (e) {}
+                }
             };
 
-            const loadDataForCenter = async (centerName = "", isInitial = false, forceRefresh = false) => {
+            const loadDataForCenter = async (centerName = "", departmentName = "", isInitial = false, forceRefresh = false) => {
                 setIsLoadingCenter(true);
                 try {
                     const cleanTarget = (typeof centerName === 'string' && !centerName.includes('[object')) ? centerName.trim() : "";
-                    const res = await runServer('getAllData', { center: cleanTarget, forceRefresh });
+                    const cleanDept = (typeof departmentName === 'string' && !departmentName.includes('[object')) ? departmentName.trim() : "";
+                    const res = await runServer('getAllData', { center: cleanTarget, department: cleanDept, forceRefresh });
                     setData(res);
                     if (res?.centers && Array.isArray(res.centers)) {
                         setCenters(res.centers);
@@ -11133,12 +11579,20 @@
                             localStorage.setItem('infection_training_current_center', resolvedCenter);
                         } catch (e) {}
                     }
+                    const resolvedDept = res?.currentDepartment || cleanDept || res?.departments?.[0]?.Name || DEFAULT_DEPARTMENT;
+                    if (resolvedDept) {
+                        setCurrentDepartment(resolvedDept);
+                        try {
+                            localStorage.setItem('infection_training_current_department', resolvedDept);
+                        } catch (e) {}
+                    }
                 } catch (err) {
                     console.error("Fetch error:", err);
                     const mock = getInitialMockData();
                     setData(mock);
                     if (mock.centers) setCenters(mock.centers);
                     if (mock.currentCenter && !currentCenter) setCurrentCenter(mock.currentCenter);
+                    if (mock.currentDepartment && !currentDepartment) setCurrentDepartment(mock.currentDepartment);
                 } finally {
                     setIsLoadingCenter(false);
                     if (isInitial) {
@@ -11150,17 +11604,42 @@
                 }
             };
 
-            const handleSelectCenter = async (centerName, forceRefresh = false) => {
+            const handleSelectCenter = async (centerName, departmentName = "", forceRefresh = false) => {
                 if (typeof centerName !== 'string' || !centerName.trim() || centerName.includes('[object')) {
                     return;
                 }
+                let actualDept = departmentName;
+                let actualForce = forceRefresh;
+                if (typeof departmentName === 'boolean') {
+                    actualForce = departmentName;
+                    actualDept = "";
+                }
                 const cleanName = centerName.trim();
+                let cleanDept = (typeof actualDept === 'string' && !actualDept.includes('[object')) ? actualDept.trim() : "";
+                if (!cleanDept) {
+                    const targetCenterObj = (centers || []).find(c => c.Name === cleanName);
+                    if (cleanName === currentCenter && currentDepartment) {
+                        cleanDept = currentDepartment;
+                    } else if (targetCenterObj?.departments?.length > 0) {
+                        cleanDept = targetCenterObj.departments[0].Name;
+                    } else {
+                        cleanDept = DEFAULT_DEPARTMENT;
+                    }
+                }
                 try {
                     localStorage.setItem('infection_training_current_center', cleanName);
+                    localStorage.setItem('infection_training_current_department', cleanDept);
                 } catch (e) {}
                 setCurrentCenter(cleanName);
+                setCurrentDepartment(cleanDept);
                 setShowCenterLogin(false);
-                await loadDataForCenter(cleanName, false, forceRefresh);
+                await loadDataForCenter(cleanName, cleanDept, false, actualForce);
+            };
+
+            const handleSelectDepartment = async (departmentName) => {
+                if (typeof departmentName !== 'string' || !departmentName.trim()) return;
+                const targetCenter = (currentCenter || data?.currentCenter || "").trim();
+                await handleSelectCenter(targetCenter, departmentName.trim(), false);
             };
 
             const handleSwitchCenter = async () => {
@@ -11189,6 +11668,70 @@
                     setData(prev => prev ? { ...prev, centers: updatedCenters } : prev);
                 }
                 return updatedCenters;
+            };
+
+            const handleAddDepartment = async (centerName, departmentName) => {
+                const cleanCenter = String(centerName || currentCenter || data?.currentCenter || "").trim();
+                const cleanDept = String(departmentName || "").trim();
+                if (!cleanCenter || !cleanDept) {
+                    throw new Error("يرجى إدخال اسم القسم");
+                }
+                const res = await runServer('addDepartment', {
+                    center: cleanCenter,
+                    department: cleanDept
+                });
+                const updatedCenters = Array.isArray(res?.centers) ? res.centers : null;
+                const updatedDepts = Array.isArray(res?.departments) ? res.departments : null;
+                if (updatedCenters) {
+                    setCenters(updatedCenters);
+                }
+                const activeCenterKey = (currentCenter || data?.currentCenter || "").trim();
+                setData(prev => {
+                    if (!prev) return prev;
+                    const next = { ...prev };
+                    if (updatedCenters) next.centers = updatedCenters;
+                    if (cleanCenter === activeCenterKey && updatedDepts) {
+                        next.departments = updatedDepts;
+                    }
+                    return next;
+                });
+                return res;
+            };
+
+            const handleDeleteDepartment = async (centerName, departmentName) => {
+                const cleanCenter = String(centerName || currentCenter || data?.currentCenter || "").trim();
+                const cleanDept = String(departmentName || "").trim();
+                if (!cleanCenter || !cleanDept) return;
+                const res = await runServer('deleteDepartment', {
+                    center: cleanCenter,
+                    department: cleanDept
+                });
+                const updatedCenters = Array.isArray(res?.centers) ? res.centers : null;
+                const updatedDepts = Array.isArray(res?.departments) ? res.departments : null;
+                if (updatedCenters) {
+                    setCenters(updatedCenters);
+                }
+                const activeCenterKey = (currentCenter || data?.currentCenter || "").trim();
+                const activeDeptKey = (currentDepartment || data?.currentDepartment || DEFAULT_DEPARTMENT).trim();
+                if (cleanCenter === activeCenterKey && cleanDept === activeDeptKey) {
+                    const nextDept = updatedDepts?.[0]?.Name || DEFAULT_DEPARTMENT;
+                    try {
+                        localStorage.setItem('infection_training_current_department', nextDept);
+                    } catch (e) {}
+                    setCurrentDepartment(nextDept);
+                    await loadDataForCenter(cleanCenter, nextDept, false, true);
+                } else {
+                    setData(prev => {
+                        if (!prev) return prev;
+                        const next = { ...prev };
+                        if (updatedCenters) next.centers = updatedCenters;
+                        if (cleanCenter === activeCenterKey && updatedDepts) {
+                            next.departments = updatedDepts;
+                        }
+                        return next;
+                    });
+                }
+                return res;
             };
 
             const handleUpdateCenterTrainingDays = async (centerName, daysArray = []) => {
@@ -11233,16 +11776,25 @@
                 if (Array.isArray(updatedCenters)) {
                     setCenters(updatedCenters);
                     if (cleanTarget === currentCenter) {
-                        const nextCenter = updatedCenters[0]?.Name || "";
+                        const nextCenterObj = updatedCenters[0] || null;
+                        const nextCenter = nextCenterObj?.Name || "";
+                        const nextDept = nextCenterObj?.departments?.[0]?.Name || DEFAULT_DEPARTMENT;
                         try {
-                            if (nextCenter) localStorage.setItem('infection_training_current_center', nextCenter);
-                            else localStorage.removeItem('infection_training_current_center');
+                            if (nextCenter) {
+                                localStorage.setItem('infection_training_current_center', nextCenter);
+                                localStorage.setItem('infection_training_current_department', nextDept);
+                            } else {
+                                localStorage.removeItem('infection_training_current_center');
+                                localStorage.removeItem('infection_training_current_department');
+                            }
                         } catch (e) {}
                         if (nextCenter) {
                             setCurrentCenter(nextCenter);
-                            await loadDataForCenter(nextCenter, false, true);
+                            setCurrentDepartment(nextDept);
+                            await loadDataForCenter(nextCenter, nextDept, false, true);
                         } else {
                             setCurrentCenter("");
+                            setCurrentDepartment(DEFAULT_DEPARTMENT);
                             setShowCenterLogin(true);
                         }
                     }
@@ -11251,8 +11803,9 @@
             };
 
             useEffect(() => {
-                const stored = getValidStoredCenter();
-                loadDataForCenter(stored, true);
+                const storedCenter = getValidStoredCenter();
+                const storedDept = getValidStoredDepartment();
+                loadDataForCenter(storedCenter, storedDept, true);
             }, []);
 
             if (!data) return null;
@@ -11268,6 +11821,11 @@
 
             const effectiveCenters = (centers && centers.length > 0) ? centers : (data?.centers || []);
             const activeCenterDisplay = currentCenter || data?.currentCenter || hospitalName;
+            const activeDepartmentDisplay = currentDepartment || data?.currentDepartment || DEFAULT_DEPARTMENT;
+            const activeCenterObj = effectiveCenters.find(c => c.Name === activeCenterDisplay);
+            const activeDepartments = (activeCenterObj?.departments && activeCenterObj.departments.length > 0)
+                ? activeCenterObj.departments
+                : ((data?.departments && data.departments.length > 0) ? data.departments : [{ ID: 'default-dept', Name: activeDepartmentDisplay, sessionsCount: 0 }]);
 
             if (showCenterLogin) {
                 return (
@@ -11275,10 +11833,13 @@
                         <CenterLoginPage
                             centers={effectiveCenters}
                             currentCenter={activeCenterDisplay}
+                            currentDepartment={activeDepartmentDisplay}
                             onSelectCenter={handleSelectCenter}
                             onAddCenter={handleAddCenter}
                             onDeleteCenter={handleDeleteCenter}
                             onUpdateCenterTrainingDays={handleUpdateCenterTrainingDays}
+                            onAddDepartment={handleAddDepartment}
+                            onDeleteDepartment={handleDeleteDepartment}
                             onCloseIfActive={() => setShowCenterLogin(false)}
                             isLoading={isLoadingCenter}
                         />
@@ -11312,11 +11873,11 @@
                                     </div>
                                     <div className="min-w-0">
                                         <h1 className="font-black text-base text-slate-900 tracking-tight leading-snug truncate">{hospitalName}</h1>
-                                        <span className="text-[11px] font-semibold text-slate-500">وحدة مكافحة العدوى</span>
+                                        <span className="text-[11px] font-bold text-indigo-600 truncate block">{formatDepartmentTitle(activeDepartmentDisplay)}</span>
                                     </div>
                                 </div>
 
-                                {/* Center Switcher Panel */}
+                                {/* Center & Department Switcher Panel */}
                                 <div className="bg-sky-50/70 border border-sky-200/75 rounded-2xl p-3 space-y-2.5">
                                     <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-sky-700">
                                         <span>المركز الحالي</span>
@@ -11328,6 +11889,24 @@
                                         <Icons.Building size={15} />
                                         <span className="truncate">{activeCenterDisplay}</span>
                                     </div>
+
+                                    {/* Quick Department Selector */}
+                                    <div className="pt-2 border-t border-sky-200/70 space-y-1.5">
+                                        <label className="text-[10px] font-bold text-indigo-700 block">القسم التدريبي النشط</label>
+                                        <select
+                                            value={activeDepartmentDisplay}
+                                            onChange={(e) => handleSelectDepartment(e.target.value)}
+                                            disabled={isLoadingCenter}
+                                            className="w-full py-1.5 px-2.5 bg-white border border-indigo-200 focus:border-indigo-500 rounded-xl text-xs font-extrabold text-indigo-900 outline-none cursor-pointer shadow-sm"
+                                        >
+                                            {activeDepartments.map(dept => (
+                                                <option key={dept.ID || dept.Name} value={dept.Name}>
+                                                    {dept.Name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
                                     <button
                                         type="button"
                                         onClick={handleSwitchCenter}
@@ -11335,7 +11914,7 @@
                                         className="w-full py-2 px-3 bg-white hover:bg-sky-600 text-sky-700 hover:text-white border border-sky-200/90 hover:border-sky-600 rounded-xl text-xs font-bold transition-all duration-200 flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap"
                                     >
                                         <Icons.SwitchCenter size={15} />
-                                        <span>تبديل المركز</span>
+                                        <span>تبديل المركز / القسم</span>
                                     </button>
                                 </div>
                             </div>
@@ -11358,8 +11937,8 @@
 
                         <main className="main-content flex flex-col h-full">
                             {/* Mobile Header */}
-                            <header className="lg:hidden glass sticky top-0 z-40 px-4 py-2.5 flex items-center justify-between shrink-0 no-print gap-3">
-                                 <div className="flex items-center gap-2.5 min-w-0">
+                            <header className="lg:hidden glass sticky top-0 z-40 px-3 py-2 flex items-center justify-between shrink-0 no-print gap-2">
+                                 <div className="flex items-center gap-2 min-w-0 flex-1">
                                      <div className="w-8 h-8 rounded-xl shadow-sm flex items-center justify-center overflow-hidden shrink-0">
                                          {hospitalLogo ? (
                                              <img 
@@ -11371,25 +11950,35 @@
                                              <Icons.Logo size={30} />
                                          )}
                                      </div>
-                                     <h1 className="font-bold text-slate-900 text-xs leading-tight truncate">{hospitalName}</h1>
+                                     <div className="min-w-0">
+                                         <h1 className="font-bold text-slate-900 text-xs leading-tight truncate">{hospitalName}</h1>
+                                         <span className="text-[10px] font-bold text-indigo-600 block truncate">{activeDepartmentDisplay}</span>
+                                     </div>
                                  </div>
-                                 <div className="flex items-center gap-2 shrink-0">
-                                     <span className="text-[11px] font-bold text-slate-500 whitespace-nowrap">
-                                         {view === 'stats' && 'الإحصائيات'}
-                                         {view === 'training' && 'تسجيل'}
-                                         {view === 'history' && 'السجل'}
-                                         {view === 'affidavits' && 'الإفادات'}
-                                         {view === 'planView' && 'الخطة'}
-                                         {view === 'settings' && 'الإعدادات'}
-                                     </span>
+                                 <div className="flex items-center gap-1.5 shrink-0">
+                                     {activeDepartments.length > 1 && (
+                                         <select
+                                             value={activeDepartmentDisplay}
+                                             onChange={(e) => handleSelectDepartment(e.target.value)}
+                                             disabled={isLoadingCenter}
+                                             aria-label="تبديل القسم التدريبي"
+                                             className="text-[11px] font-extrabold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-xl px-2 py-1.5 outline-none max-w-[110px] truncate cursor-pointer"
+                                         >
+                                             {activeDepartments.map(dept => (
+                                                 <option key={dept.ID || dept.Name} value={dept.Name}>
+                                                     {dept.Name}
+                                                 </option>
+                                             ))}
+                                         </select>
+                                     )}
                                      <button
                                          type="button"
                                          onClick={handleSwitchCenter}
                                          className="text-[11px] font-bold text-sky-700 bg-sky-50 hover:bg-sky-100 px-2.5 py-1.5 rounded-xl border border-sky-200 flex items-center gap-1 transition-all whitespace-nowrap shrink-0"
-                                         title="تبديل المركز"
+                                         title="تبديل المركز أو القسم"
                                      >
                                          <Icons.SwitchCenter size={13} />
-                                         <span>تبديل المركز</span>
+                                         <span>المراكز</span>
                                      </button>
                                  </div>
                             </header>
@@ -11406,12 +11995,16 @@
                                         data={data}
                                         refreshData={handleRefreshData}
                                         currentCenter={activeCenterDisplay}
+                                        currentDepartment={activeDepartmentDisplay}
                                         centers={effectiveCenters}
                                         onSelectCenter={handleSelectCenter}
+                                        onSelectDepartment={handleSelectDepartment}
                                         onOpenCenterLogin={handleSwitchCenter}
                                         onAddCenter={handleAddCenter}
                                         onDeleteCenter={handleDeleteCenter}
                                         onUpdateCenterTrainingDays={handleUpdateCenterTrainingDays}
+                                        onAddDepartment={handleAddDepartment}
+                                        onDeleteDepartment={handleDeleteDepartment}
                                     />
                                 )}
                             </div>
